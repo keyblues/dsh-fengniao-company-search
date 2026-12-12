@@ -11,7 +11,7 @@
 
 ## 快速开始
 
-适用 DSH `>=0.1.7-rc.1 <0.3.0-0`。插件需要 Node.js 20 或更高版本，使用 DSH 自带的运行环境即可。
+适用 DSH `>=0.1.7-rc.1 <0.4.0-0`。插件需要 Node.js 20 或更高版本，使用 DSH 自带的运行环境即可。
 
 1. 在 DSH 打开「插件 → 添加插件 → 安装第三方插件」，在「包名或地址」中填写 `dsh-fengniao-company-search`。
 2. 登录风鸟，在「账户设置 → API Key」生成个人 API Key。 [风鸟 Web](https://www.riskbird.com)
