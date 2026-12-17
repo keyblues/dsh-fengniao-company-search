@@ -1,7 +1,7 @@
 {
   "name": "dsh-fengniao-company-search",
-  "version": "2.0.1",
-  "description": "DeepSeek Harness (DSH) plugin: Fengniao (Riskbird) China company lookup — business registration, shareholders, executives, investments, changes and judicial/operating risk dimensions, with an API key configurable in the Plugins page. DSH 插件：风鸟企业查询（工商/股东/高管/对外投资/变更/司法与经营风险），插件页内配置 API Key。",
+  "version": "2.1.0",
+  "description": "DeepSeek Harness (DSH) plugin: Fengniao (Riskbird) China company lookup — search, 11 individual dimensions, and batch due-diligence dossier reports with response caching, structured conversation cards, and Plugins-page credential management.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -30,8 +30,9 @@
     "dsh": ">=0.1.7-rc.1 <0.4.0-0"
   },
   "scripts": {
+    "build:client": "node scripts/build-client.mjs",
     "test": "node --test",
-    "prepublishOnly": "node --test"
+    "prepublishOnly": "node scripts/build-client.mjs --check && node --test"
   },
   "type": "module",
   "exports": {
@@ -43,6 +44,8 @@
   "files": [
     "index.js",
     "client.js",
+    "src/shared/",
+    "src/host/",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

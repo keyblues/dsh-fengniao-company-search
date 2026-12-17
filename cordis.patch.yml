@@ -4,7 +4,8 @@
 #   apiKey              直接写入的 API Key；优先级最高，但建议改用插件页或凭据库。
 #   credentialRef       Harness 凭据库中的引用名，默认 FENGNIAO_API_KEY。
 #   baseUrl             接口地址，默认 https://m.riskbird.com/prod-qbb-api。
-#   timeoutMs           单次接口超时（毫秒），默认 30000。
+#   timeoutMs           单次接口超时（毫秒），默认 30000（范围 5000–120000）。
+#   cacheTtlMs          成功响应缓存时长（毫秒），默认 600000（10 分钟；设为 0 关闭缓存）。
 #
 # 在「插件 → 风鸟企业查询」的配置卡片中保存 API Key，即可写入 Harness 凭据库。
 # 可以按下例在 profile 的 cordis.patch.yml 中覆盖配置。
@@ -19,3 +20,4 @@
         baseUrl: https://m.riskbird.com/prod-qbb-api
         credentialRef: FENGNIAO_API_KEY
         timeoutMs: 30000
+        cacheTtlMs: 600000

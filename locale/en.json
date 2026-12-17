@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Fengniao Company Search",
-    "description": "Fengniao (Riskbird) China company lookup: business registration, shareholders, executives, outbound investments, registration changes, and judicial/operating risk records. The API key is configurable on this plugin's page."
+    "description": "Fengniao (Riskbird) China company lookup: name search, 11 individual dimensions, and batch due-diligence dossier reports with response caching, structured conversation cards, and Plugins-page API key management."
   }
 }
