@@ -15,7 +15,7 @@ test('package.json files, exports, and cordis.patch.yml stay consistent', async 
 
   assert.equal(pkg.exports['.'], './index.js');
   assert.equal(pkg.exports['./client'], './client.js');
-  assert.equal(pkg.engines.dsh, '>=0.1.7-rc.1 <0.4.0-0');
+  assert.equal(pkg.engines.dsh, '>=0.1.7-rc.1 <0.5.0-0');
   assert.ok(pkg.files.includes('src/shared/'));
   assert.ok(pkg.files.includes('src/host/'));
   assert.ok(pkg.files.includes('index.js'));

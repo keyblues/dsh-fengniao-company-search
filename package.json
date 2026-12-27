@@ -1,6 +1,6 @@
 {
   "name": "dsh-fengniao-company-search",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "DeepSeek Harness (DSH) plugin: Fengniao (Riskbird) China company lookup — search, 11 individual dimensions, and batch due-diligence dossier reports with response caching, structured conversation cards, and Plugins-page credential management.",
   "keywords": [
     "dsh",
@@ -27,7 +27,7 @@
   },
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.1.7-rc.1 <0.4.0-0"
+    "dsh": ">=0.1.7-rc.1 <0.5.0-0"
   },
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
