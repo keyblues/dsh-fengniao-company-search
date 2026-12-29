@@ -4,7 +4,29 @@
 
 const CONTAINER_KEYS = ['apiData', 'result', 'data', 'records', 'list', 'items', 'rows'];
 const COUNT_KEYS = ['totalCount', 'total', 'count'];
+const META_KEYS = new Set([
+  ...CONTAINER_KEYS,
+  ...COUNT_KEYS,
+  'page',
+  'pageNum',
+  'pageNo',
+  'pageSize',
+  'size',
+  'pages',
+  'totalPage',
+  'totalPages',
+  'hasNext',
+  'hasMore',
+  'code',
+  'msg',
+  'message',
+  'success',
+]);
 const COMPANY_NAME_KEYS = ['entName', 'entname', 'companyName', 'company_name', 'ent_name'];
+
+function isMetadataOnlyObject(obj) {
+  return Object.keys(obj).every((key) => META_KEYS.has(key));
+}
 
 /** True when `value` is a non-null, non-array object. */
 export function isPlainObject(value) {
@@ -35,9 +57,11 @@ export function clipText(value, max) {
   return chars.length <= max ? str : `${chars.slice(0, max).join('')}…`;
 }
 
-/** Extract numeric upstream status code or `null` when absent/invalid. */
+/** Extract integer upstream status code or `null` when absent/invalid. */
 export function extractApiCode(payload) {
-  return isPlainObject(payload) ? toFiniteNumber(payload.code) : null;
+  if (!isPlainObject(payload)) return null;
+  const code = toFiniteNumber(payload.code);
+  return code !== null && Number.isInteger(code) ? code : null;
 }
 
 /**
@@ -64,8 +88,13 @@ export function pickField(record, aliases) {
   }
   const normalizedMap = new Map();
   for (const key of Object.keys(record)) {
+    const value = record[key];
+    const isPopulated =
+      (typeof value === 'string' && value.trim() !== '') ||
+      (typeof value === 'number' && Number.isFinite(value));
+    if (!isPopulated) continue;
     const normalized = key.toLowerCase().replace(/[_-]/gu, '');
-    if (!normalizedMap.has(normalized)) normalizedMap.set(normalized, record[key]);
+    if (!normalizedMap.has(normalized)) normalizedMap.set(normalized, value);
   }
   for (const alias of aliases) {
     const normalized = alias.toLowerCase().replace(/[_-]/gu, '');
@@ -81,9 +110,10 @@ export function pickField(record, aliases) {
 export function candidateRecords(data) {
   if (Array.isArray(data)) return data;
   if (isPlainObject(data)) {
-    for (const key of ['list', 'items', 'records', 'rows', 'data', 'result']) {
+    for (const key of ['list', 'items', 'records', 'rows', 'apiData', 'data', 'result']) {
       if (Array.isArray(data[key])) return data[key];
     }
+    return extractList(data) ?? [];
   }
   return [];
 }
@@ -117,12 +147,12 @@ export function normalizeCandidate(record) {
   return candidate;
 }
 
-/** Read a finite total count field from an object if present. */
+/** Read a non-negative integer total count field from an object if present. */
 function readTotalCount(obj) {
   for (const key of COUNT_KEYS) {
     if (!Object.hasOwn(obj, key)) continue;
     const n = toFiniteNumber(obj[key]);
-    if (n !== null && n >= 0) return n;
+    if (n !== null && Number.isInteger(n) && n >= 0) return n;
   }
   return null;
 }
@@ -149,16 +179,31 @@ export function extractObject(data) {
   const seen = new Set();
   let current = data;
   for (let depth = 0; depth < 3; depth += 1) {
+    if (Array.isArray(current) && current.length === 1 && isPlainObject(current[0])) {
+      current = current[0];
+    }
     if (!isPlainObject(current) || seen.has(current)) return null;
     seen.add(current);
     let next = null;
+    let sawNonObjectContainer = false;
     for (const key of ['apiData', 'result', 'data']) {
-      if (Object.hasOwn(current, key) && isPlainObject(current[key])) {
-        next = current[key];
+      if (!Object.hasOwn(current, key)) continue;
+      const candidate = current[key];
+      if (isPlainObject(candidate)) {
+        next = candidate;
         break;
       }
+      if (Array.isArray(candidate) && candidate.length === 1 && isPlainObject(candidate[0])) {
+        next = candidate[0];
+        break;
+      }
+      if (candidate === null || candidate === undefined || Array.isArray(candidate)) {
+        sawNonObjectContainer = true;
+      }
     }
-    if (next === null) return current;
+    if (next === null) {
+      return sawNonObjectContainer && isMetadataOnlyObject(current) ? null : current;
+    }
     current = next;
   }
   return isPlainObject(current) ? current : null;
@@ -171,32 +216,47 @@ export function extractObject(data) {
  * checked before summary counters.
  */
 export function dimensionState(data) {
-  if (data === null || data === undefined) return 'empty';
-  if (Array.isArray(data)) return data.length === 0 ? 'empty' : 'records';
-  if (!isPlainObject(data)) return 'unknown';
+  const seen = new Set();
+  const walk = (value, depth) => {
+    if (value === null || value === undefined) return 'empty';
+    if (Array.isArray(value)) return value.length === 0 ? 'empty' : 'records';
+    if (!isPlainObject(value) || depth > 3 || seen.has(value)) return 'unknown';
+    seen.add(value);
 
-  for (const key of ['apiData', 'result', 'data', 'records', 'list', 'items', 'rows']) {
-    if (!Object.hasOwn(data, key)) continue;
-    const inner = data[key];
-    if (inner === null || inner === undefined) continue;
-    if (Array.isArray(inner)) return inner.length === 0 ? 'empty' : 'records';
-    if (isPlainObject(inner)) {
-      const nestedList = extractList(inner);
-      if (nestedList !== null) return nestedList.length === 0 ? 'empty' : 'records';
-      const innerTotal = readTotalCount(inner);
-      if (Object.keys(inner).length === 0) return 'empty';
-      if (innerTotal !== null && Object.keys(inner).every((k) => COUNT_KEYS.includes(k))) {
-        return innerTotal === 0 ? 'empty' : 'records';
+    let sawNullContainer = false;
+    for (const key of CONTAINER_KEYS) {
+      if (!Object.hasOwn(value, key)) continue;
+      const inner = value[key];
+      if (inner === null || inner === undefined) {
+        sawNullContainer = true;
+        continue;
       }
-      return 'records';
+      if (Array.isArray(inner)) return inner.length === 0 ? 'empty' : 'records';
+      if (isPlainObject(inner)) {
+        const nestedList = extractList(inner);
+        if (nestedList !== null) return nestedList.length === 0 ? 'empty' : 'records';
+        if (Object.keys(inner).length === 0) return 'empty';
+        if (CONTAINER_KEYS.some((k) => Object.hasOwn(inner, k))) {
+          const nestedState = walk(inner, depth + 1);
+          if (nestedState !== 'unknown') return nestedState;
+        }
+        const innerTotal = readTotalCount(inner);
+        if (innerTotal !== null && Object.keys(inner).every((k) => COUNT_KEYS.includes(k))) {
+          return innerTotal === 0 ? 'empty' : 'records';
+        }
+        return 'records';
+      }
+      return 'unknown';
     }
-    return 'unknown';
-  }
 
-  const total = readTotalCount(data);
-  if (total !== null) return total === 0 ? 'empty' : 'records';
+    const total = readTotalCount(value);
+    if (total !== null) return total === 0 ? 'empty' : 'records';
+    if (sawNullContainer && isMetadataOnlyObject(value)) return 'empty';
 
-  return Object.keys(data).length === 0 ? 'empty' : 'unknown';
+    return Object.keys(value).length === 0 ? 'empty' : 'unknown';
+  };
+
+  return walk(data, 0);
 }
 
 /**
@@ -213,12 +273,17 @@ export function countRecords(data) {
     seen.add(value);
 
     const outerTotal = readTotalCount(value);
-    let sawContainer = false;
+    let sawNonNullContainer = false;
+    let sawNullContainer = false;
 
     for (const key of CONTAINER_KEYS) {
       if (!Object.hasOwn(value, key)) continue;
-      sawContainer = true;
       const inner = value[key];
+      if (inner === null || inner === undefined) {
+        sawNullContainer = true;
+        continue;
+      }
+      sawNonNullContainer = true;
       if (Array.isArray(inner)) {
         return outerTotal !== null && outerTotal > inner.length ? outerTotal : inner.length;
       }
@@ -235,7 +300,8 @@ export function countRecords(data) {
       }
     }
 
-    if (!sawContainer && outerTotal !== null) return outerTotal;
+    if (!sawNonNullContainer && outerTotal !== null) return outerTotal;
+    if (!sawNonNullContainer && sawNullContainer && isMetadataOnlyObject(value)) return 0;
     return Object.keys(value).length === 0 ? 0 : null;
   };
 
@@ -248,7 +314,7 @@ export function countRecords(data) {
  */
 export function payloadCompanyName(data) {
   if (!isPlainObject(data)) return '';
-  for (const candidate of [data.apiData, data.result, data]) {
+  for (const candidate of [data.apiData, data.result, data.data, data]) {
     if (!isPlainObject(candidate)) continue;
     const found = pickField(candidate, COMPANY_NAME_KEYS);
     if (found !== undefined) return found;
@@ -261,8 +327,8 @@ export function statusTone(status) {
   if (typeof status !== 'string') return undefined;
   const trimmed = status.trim();
   if (trimmed === '') return undefined;
+  if (/注销|吊销|迁出|停业|撤销|废止|责令关闭|严重违法|失信|被执行|限制/u.test(trimmed)) return 'error';
+  if (/非正常|不正常|异常|警示|清算|停产|暂停|歇业/u.test(trimmed)) return 'warning';
   if (/存续|在营|开业|正常|在业/u.test(trimmed)) return 'success';
-  if (/注销|吊销|迁出|停业|撤销|废止|严重违法|失信|被执行|限制/u.test(trimmed)) return 'error';
-  if (/异常|警示|清算|停产|暂停/u.test(trimmed)) return 'warning';
   return 'info';
 }

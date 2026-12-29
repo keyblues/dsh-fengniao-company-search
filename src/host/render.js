@@ -82,7 +82,10 @@ export function renderSearch(value) {
 
 /** Render `fengniao_company_dimension` result as readable header plus JSON payload. */
 export function renderDimension(value, maxChars = MAX_RENDER_CHARS) {
-  const hint = DIMENSIONS[value.dimension]?.hint ?? '';
+  const hint =
+    typeof value.dimension === 'string' && Object.hasOwn(DIMENSIONS, value.dimension)
+      ? DIMENSIONS[value.dimension].hint
+      : '';
   const lines = [`风鸟 · ${value.label}（${value.dimension}）`];
   if (typeof value.companyName === 'string' && value.companyName !== '') {
     lines.push(`企业主体：${value.companyName}`);
@@ -156,7 +159,7 @@ export function renderReport(value) {
         ? section.cached
           ? '缓存命中'
           : '实时查询'
-        : clipText(section.error ?? '未执行', 80).replace(/\|/gu, '\\|');
+        : clipText(section.error ?? '未执行', 80).replace(/\r?\n/gu, ' ').replace(/\|/gu, '\\|');
     lines.push(
       `| ${section.label}（${section.dimension}） | ${sectionStateSummary(section)} | ${sectionRecordCell(section)} | ${note} |`,
     );

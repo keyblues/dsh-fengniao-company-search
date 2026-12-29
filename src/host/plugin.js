@@ -14,10 +14,17 @@ export const inject = ['tools'];
 
 function mountSettingsRoutes({ ctx, config, client, store }) {
   let registeredServer = null;
+  let disposeCurrent = null;
   const mount = (hostCtx) => {
     const webServer = hostCtx.get('webServer');
     if (webServer === undefined || typeof webServer.register !== 'function') return;
     if (registeredServer === webServer) return;
+    if (typeof disposeCurrent === 'function') {
+      const prevDispose = disposeCurrent;
+      disposeCurrent = null;
+      registeredServer = null;
+      prevDispose();
+    }
     registeredServer = webServer;
     hostCtx.effect(() => {
       const disposeRoute = registerRoutes({
@@ -27,10 +34,13 @@ function mountSettingsRoutes({ ctx, config, client, store }) {
         client,
         store,
       });
-      return () => {
+      const cleanup = () => {
         if (registeredServer === webServer) registeredServer = null;
+        if (disposeCurrent === cleanup) disposeCurrent = null;
         if (typeof disposeRoute === 'function') disposeRoute();
       };
+      disposeCurrent = cleanup;
+      return cleanup;
     }, 'fengniao: settings routes');
   };
 

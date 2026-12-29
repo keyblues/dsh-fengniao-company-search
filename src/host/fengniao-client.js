@@ -3,7 +3,7 @@
  * control, singleflight deduplication, and TTL response caching.
  */
 
-import { extractApiCode, isApiFailure } from '../shared/company.js';
+import { extractApiCode, isApiFailure, isPlainObject } from '../shared/company.js';
 import { USER_AGENT } from './config.js';
 import { redactSecret } from './credentials.js';
 import { buildCacheKey } from './cache.js';
@@ -36,10 +36,26 @@ export function describeApiFailure(payload) {
   return `${message}（code=${code === null ? 'unknown' : String(code)}）。`;
 }
 
+function formatCauseDetail(cause) {
+  if (cause instanceof Error) {
+    if (cause.message.trim() !== '') return cause.message.trim();
+    if (Array.isArray(cause.errors)) {
+      for (const item of cause.errors) {
+        const nested = formatCauseDetail(item);
+        if (nested !== '') return nested;
+      }
+    }
+    if (typeof cause.code === 'string' && cause.code.trim() !== '') return cause.code.trim();
+    return '';
+  }
+  if (typeof cause === 'string') return cause.trim();
+  return '';
+}
+
 function formatCaughtMessage(error, apiKey) {
   if (!(error instanceof Error)) return redactSecret(String(error), apiKey);
   const base = redactSecret(error.message, apiKey);
-  const causeMsg = error.cause instanceof Error ? redactSecret(error.cause.message, apiKey) : '';
+  const causeMsg = redactSecret(formatCauseDetail(error.cause), apiKey);
   return causeMsg !== '' && !base.includes(causeMsg) ? `${base} (${causeMsg})` : base;
 }
 
@@ -48,6 +64,12 @@ export function createFengniaoClient({ config, store, fetchImpl }) {
   const doFetch = (...args) => (fetchImpl ?? globalThis.fetch)(...args);
 
   async function executeUpstream({ apiKey, endpoint, params, signal }) {
+    if (signal?.aborted) {
+      const reason = signal.reason;
+      const msg = reason instanceof Error ? formatCaughtMessage(reason, apiKey) : '风鸟接口请求已取消';
+      throw new FengniaoApiError(msg);
+    }
+
     const url = new URL(`${config.baseUrl}${endpoint}`);
     url.searchParams.set('apikey', apiKey);
     for (const [name, value] of Object.entries(params ?? {})) {
@@ -62,8 +84,7 @@ export function createFengniaoClient({ config, store, fetchImpl }) {
       controller.abort(signal?.reason);
     };
     if (signal !== undefined) {
-      if (signal.aborted) controller.abort(signal.reason);
-      else signal.addEventListener('abort', onAbort, { once: true });
+      signal.addEventListener('abort', onAbort, { once: true });
     }
 
     try {
@@ -90,7 +111,7 @@ export function createFengniaoClient({ config, store, fetchImpl }) {
         });
       }
 
-      if (payload === undefined || payload === null || typeof payload !== 'object') {
+      if (!isPlainObject(payload)) {
         throw new FengniaoApiError('风鸟接口返回了无法解析的响应（非 JSON）', {
           httpStatus: response.status,
         });
@@ -115,7 +136,15 @@ export function createFengniaoClient({ config, store, fetchImpl }) {
    * Call one Fengniao endpoint. Note: we never retry failed upstream calls
    * automatically to avoid double-charging the user's daily API quota.
    */
-  async function request({ apiKey, endpoint, params, signal, bypassCache = false, throwOnApiFailure = true }) {
+  async function request({
+    apiKey,
+    endpoint,
+    params,
+    signal,
+    bypassCache = false,
+    writeCache = true,
+    throwOnApiFailure = true,
+  }) {
     const cacheKey = buildCacheKey({ baseUrl: config.baseUrl, apiKey, endpoint, params });
     if (!bypassCache) {
       const hit = store.getCached(cacheKey);
@@ -126,7 +155,7 @@ export function createFengniaoClient({ config, store, fetchImpl }) {
 
     const load = async (upstreamSignal) => {
       const result = await executeUpstream({ apiKey, endpoint, params, signal: upstreamSignal });
-      if (!isApiFailure(result.payload) && config.cacheTtlMs > 0) {
+      if (writeCache && !isApiFailure(result.payload) && config.cacheTtlMs > 0) {
         store.setCached(cacheKey, result);
       }
       return result;

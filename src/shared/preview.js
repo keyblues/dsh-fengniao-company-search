@@ -353,7 +353,10 @@ export function buildDimensionPreview(dimension, data, options = {}) {
   }
   if (list.length === 0) return null;
 
-  const extractor = ITEM_EXTRACTORS[dimension];
+  const extractor =
+    typeof dimension === 'string' && Object.hasOwn(ITEM_EXTRACTORS, dimension)
+      ? ITEM_EXTRACTORS[dimension]
+      : undefined;
   const items = [];
   for (const row of list) {
     if (items.length >= maxItems) break;

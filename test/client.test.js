@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
+import { parseDimensionText } from '../src/client/legacy-parser.js';
+
 function depsEqual(a, b) {
   if (a === undefined || b === undefined || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -699,5 +701,175 @@ test('stylesheet in client.js uses only verified host theme tokens and no color 
   assert.ok(tokens.length > 15);
   for (const token of tokens) {
     assert.equal(defined.has(token), true, `theme defines ${token}`);
+  }
+});
+
+test('client honors live props.t, shows report status/message/entid, handles CRLF legacy text, and guards settings-card races and label wrapping', async () => {
+  // 1. Live English translator overrides document lang=zh for known dimensions.
+  {
+    const { registrations, react } = await loadClient('zh');
+    const card = registrations.find((r) => r.options.key === 'fengniao_company_dimension').component;
+    const enT = (k) => (k === 'dim.shareholders' ? 'Shareholders Live' : k);
+    const view = mount(react, card, {
+      toolName: 'fengniao_company_dimension',
+      phase: 'result',
+      t: enT,
+      block: {
+        kind: 'result',
+        isError: false,
+        call: { name: 'fengniao_company_dimension', argsRaw: '{"entid":"e1","dimension":"shareholders"}' },
+        meta: {
+          kind: 'dimension',
+          dimension: 'shareholders',
+          label: '企业股东信息',
+          state: 'empty',
+          recordCount: 0,
+        },
+        content: [],
+      },
+    });
+    assert.match(textsOf(view.collapsed).join('|'), /Shareholders Live/u);
+  }
+
+  // 2. Report card shows basic_info preview.status badge, section.message, and monospace entid when companyName is absent.
+  {
+    const { registrations, react } = await loadClient('zh');
+    const card = registrations.find((r) => r.options.key === 'fengniao_company_report').component;
+    const expanded = mount(react, card, {
+      toolName: 'fengniao_company_report',
+      phase: 'result',
+      t: (k) => k,
+      block: {
+        kind: 'result',
+        isError: false,
+        call: { name: 'fengniao_company_report', argsRaw: '{"entid":"entid-mono-99"}' },
+        meta: {
+          kind: 'report',
+          entid: 'entid-mono-99',
+          preset: 'basic',
+          summary: { total: 1, succeeded: 1, withRecords: 1, empty: 0, failed: 0, skipped: 0, cachedHits: 0 },
+          sections: [
+            {
+              dimension: 'basic_info',
+              label: '企业基本信息',
+              status: 'ok',
+              state: 'records',
+              message: '含历史曾用名说明',
+              preview: {
+                layout: 'fields',
+                status: '存续',
+                statusTone: 'success',
+                fields: [{ label: '法定代表人', value: '马化腾' }],
+              },
+            },
+          ],
+        },
+        content: [],
+      },
+    }).expanded();
+    assert.match(textsOf(byClass(expanded, 'fct_mono')).join('|'), /entid-mono-99/u);
+    assert.match(textsOf(byClass(expanded, 'fct_detailsBadge')).join('|'), /存续/u);
+    assert.match(textsOf(byClass(expanded, 'fct_detailsDescription')).join('|'), /含历史曾用名说明/u);
+  }
+
+  // 3. legacy-parser handles CRLF and does not misclassify JSON containing "未查询到相关记录" as empty.
+  {
+    const parsed = parseDimensionText(
+      '风鸟 · 企业基本信息（basic_info）\r\n接口提示：备注信息\r\n```json\r\n{"apiData":{"note":"未查询到相关记录"}}\r\n```',
+    );
+    assert.equal(parsed.state, 'records');
+    assert.equal(parsed.message, '备注信息');
+    assert.equal(parsed.data.apiData.note, '未查询到相关记录');
+  }
+
+  // 4. settings-card ignores a stale failed load() after a newer retry() succeeds, and <label> does not wrap eye button.
+  {
+    const { registrations, react } = await loadClient('zh');
+    const card = registrations.find((r) => r.options.name === 'plugins.bundle.config').component;
+    const originalFetch = globalThis.fetch;
+    let rejectFirst;
+    let callCount = 0;
+
+    globalThis.fetch = async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          configured: false,
+          source: 'none',
+          hint: '',
+          hasStoredCredential: false,
+          baseUrl: 'https://m.riskbird.com/prod-qbb-api',
+          credentialRef: 'FENGNIAO_API_KEY',
+        }),
+      };
+    };
+
+    try {
+      react.reset();
+      react.begin();
+      const firstTree = card({ t: (k) => k });
+      const labelNode = find(firstTree, (n) => n.type === 'label');
+      const inputNode = find(firstTree, (n) => n.type === 'input');
+      assert.ok(labelNode && inputNode);
+      assert.equal(labelNode.props.htmlFor, inputNode.props.id);
+      assert.equal(byClass(labelNode, 'fcs_eyeBtn').length, 0);
+
+      // Initial load rejects -> shows error phase and retry button.
+      rejectFirst(new Error('first failed'));
+      await new Promise((r) => setImmediate(r));
+      react.begin();
+      const afterFirstFail = card({ t: (k) => k });
+      const retryBtn = find(afterFirstFail, (n) => n.type === 'button' && n.props.children === '重试');
+      assert.ok(retryBtn);
+
+      let rejectSecond;
+      globalThis.fetch = async () => {
+        callCount += 1;
+        if (callCount === 2) {
+          return new Promise((_resolve, reject) => {
+            rejectSecond = reject;
+          });
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            configured: true,
+            source: 'credential',
+            hint: '••••1234',
+            hasStoredCredential: true,
+            baseUrl: 'https://m.riskbird.com/prod-qbb-api',
+            credentialRef: 'FENGNIAO_API_KEY',
+          }),
+        };
+      };
+
+      // Trigger load #2 (stays pending) and then load #3 (resolves immediately).
+      retryBtn.props.onClick();
+      retryBtn.props.onClick();
+      await new Promise((r) => setImmediate(r));
+      react.begin();
+      const readyAfterThird = card({ t: (k) => k });
+      assert.match(textsOf(readyAfterThird).join('|'), /••••1234/u);
+
+      // Rejecting stale load #2 must not revert phase back to error.
+      rejectSecond(new Error('stale failure'));
+      await new Promise((r) => setImmediate(r));
+      react.begin();
+      const stillReady = card({ t: (k) => k });
+      assert.match(textsOf(stillReady).join('|'), /••••1234/u);
+      assert.equal(textsOf(stillReady).join('|').includes('配置接口暂不可达'), false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   }
 });

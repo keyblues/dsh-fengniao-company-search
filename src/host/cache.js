@@ -18,7 +18,7 @@ export function buildCacheKey({ baseUrl, apiKey, endpoint, params }) {
   const entries = Object.entries(params ?? {})
     .filter(([, value]) => value !== null && value !== undefined)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([key, value]) => `${key}=${String(value)}`);
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
   return `${hashKeyScope(baseUrl, apiKey)}|${endpoint}|${entries.join('&')}`;
 }
 
@@ -34,6 +34,7 @@ export function createRuntimeStore({
   const entityMap = new Map();
 
   function touchLru(map, key, value, maxSize) {
+    if (maxSize <= 0) return;
     if (map.has(key)) map.delete(key);
     while (map.size >= maxSize) {
       const oldest = map.keys().next().value;
@@ -98,6 +99,9 @@ export function createRuntimeStore({
       const releaseWaiter = (abortReason) => {
         entry.waiters = Math.max(0, entry.waiters - 1);
         if (entry.waiters === 0 && !entry.controller.signal.aborted) {
+          if (inflightMap.get(key) === entry) {
+            inflightMap.delete(key);
+          }
           entry.controller.abort(abortReason);
         }
       };

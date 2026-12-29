@@ -455,3 +455,123 @@ test('mountSettingsRoutes binds late-arriving webServer via ctx.inject and reset
   assert.equal(registered.length, 2);
   assert.equal(registered[1].id, 's2');
 });
+
+test('host guards prototype dimension keys, non-object JSON, AggregateError causes, redaction, origin, /test cache, and table newlines', async (t) => {
+  // 1. Prototype-key dimension is rejected without calling fetch.
+  {
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
+    const { tools } = activate({ apiKey: 'test-key' });
+    await assert.rejects(
+      tools.get('fengniao_company_dimension').execute({ entid: 'e1', dimension: 'toString' }, exec),
+      /不支持的 dimension/u,
+    );
+    assert.equal(fetchMock.mock.calls.length, 0);
+  }
+
+  // 2. Non-object JSON array response throws FengniaoApiError.
+  {
+    const { tools } = activate({ apiKey: 'test-key' });
+    t.mock.method(globalThis, 'fetch', async () => new Response('[]', { status: 200 }));
+    await assert.rejects(
+      tools.get('fengniao_search_company').execute({ keyword: '腾讯' }, exec),
+      /无法解析的响应/u,
+    );
+  }
+
+  // 3. AggregateError cause without top-level message surfaces code and redacts secret.
+  {
+    const secret = 'fn secret!()*key';
+    const { tools } = activate({ apiKey: secret });
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      const inner = new Error(`connect failed ${url.toString()}`);
+      const agg = new AggregateError([inner], '');
+      agg.code = 'ECONNREFUSED';
+      throw new Error(`fetch failed ${new URLSearchParams([['apikey', secret]]).toString()}`, { cause: agg });
+    });
+    await assert.rejects(tools.get('fengniao_search_company').execute({ keyword: '腾讯' }, exec), (err) => {
+      assert.equal(err.message.includes(secret), false);
+      assert.equal(err.message.includes(encodeURIComponent(secret)), false);
+      assert.equal(err.message.includes(new URLSearchParams([['k', secret]]).toString().slice(2)), false);
+      assert.match(err.message, /\[REDACTED\]/u);
+      return true;
+    });
+  }
+
+  // 4. Route origin scheme check, control-char validation, credentials.set error redaction, and /test cache isolation.
+  {
+    const secret = 'bad-secret-value';
+    let failingSet = true;
+    const credentials = {
+      async resolve() {
+        return null;
+      },
+      async set() {
+        if (failingSet) throw new Error(`store rejected ${secret}`);
+      },
+      async unset() {},
+    };
+    const { routes } = activate({}, { credentials });
+
+    const ftpOrigin = await callRoute(routes, {
+      headers: { 'x-fengniao-plugin': '1', origin: 'ftp://localhost:3000' },
+    });
+    assert.equal(ftpOrigin.status, 403);
+
+    const ctrlKey = await callRoute(routes, { method: 'POST', body: { apiKey: 'abc\ndef' } });
+    assert.equal(ctrlKey.status, 400);
+
+    const setErr = await callRoute(routes, { method: 'POST', body: { apiKey: secret } });
+    assert.equal(setErr.status, 500);
+    assert.equal(setErr.rawBody.includes(secret), false);
+    assert.match(setErr.payload.error, /\[REDACTED\]/u);
+
+    // /test with a draft key must NOT populate runtime cache for subsequent search calls.
+    let fetchCalls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+      fetchCalls += 1;
+      return new Response(
+        JSON.stringify({ code: 20000, success: true, msg: '成功', data: { list: [] } }),
+        { status: 200 },
+      );
+    });
+    const testKey = 'draft-cache-key-123';
+    const testRes = await callRoute(routes, { method: 'POST', subpath: '/test', body: { apiKey: testKey } });
+    assert.equal(testRes.payload.ok, true);
+    assert.equal(fetchCalls, 1);
+
+    const { tools: toolsWithKey, routes: routesWithKey } = activate({ apiKey: testKey });
+    const testRes2 = await callRoute(routesWithKey, { method: 'POST', subpath: '/test', body: {} });
+    assert.equal(testRes2.payload.ok, true);
+    assert.equal(fetchCalls, 2);
+
+    const searchRes = await toolsWithKey.get('fengniao_search_company').execute({ keyword: '腾讯' }, exec);
+    assert.equal(searchRes.cached, false);
+    assert.equal(fetchCalls, 3);
+  }
+
+  // 5. renderReport sanitizes newlines in section.error inside the Markdown overview table.
+  {
+    const md = renderReport({
+      entid: 'e1',
+      companyName: '换行测试',
+      preset: 'basic',
+      dimensions: ['executed'],
+      summary: { total: 1, succeeded: 0, withRecords: 0, empty: 0, failed: 1, skipped: 0, cachedHits: 0 },
+      sections: [
+        {
+          dimension: 'executed',
+          label: '被执行人',
+          status: 'error',
+          state: 'error',
+          cached: false,
+          truncated: false,
+          error: '第一行\n第二行|竖线',
+        },
+      ],
+      truncated: false,
+    });
+    const row = md.split('\n').find((line) => line.startsWith('| 被执行人（executed）'));
+    assert.ok(row);
+    assert.match(row, /第一行 第二行\\\|竖线/u);
+  }
+});

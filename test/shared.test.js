@@ -8,6 +8,7 @@ import {
   isApiFailure,
   normalizeCandidate,
   payloadCompanyName,
+  pickField,
   statusTone,
   toFiniteNumber,
 } from '../src/shared/company.js';
@@ -17,6 +18,8 @@ import {
   REPORT_PRESETS,
   REPORT_PRESET_KEYS,
   dimensionLabel,
+  dimensionShort,
+  presetLabel,
   resolveReportDimensions,
 } from '../src/shared/dimensions.js';
 import { buildDimensionPreview } from '../src/shared/preview.js';
@@ -163,4 +166,42 @@ test('buildDimensionPreview builds bounded structured previews for all 11 dimens
   assert.equal(bounded.items.length, 3);
   assert.equal(bounded.truncated, true);
   assert.ok(bounded.items[0].fields[0].value.length <= 161);
+});
+
+test('null envelopes, floats, shadowed aliases, status polarity, prototype keys, and single-item basic_info', () => {
+  const nullCases = [
+    [{ apiData: null }, 'empty', 0],
+    [{ totalCount: 0, apiData: null }, 'empty', 0],
+    [{ totalCount: 5, apiData: null }, 'records', 5],
+    [{ data: { apiData: null } }, 'empty', 0],
+    [{ apiData: { list: null, totalCount: 0 } }, 'empty', 0],
+    [{ apiData: { entName: '腾讯', items: null } }, 'records', null],
+  ];
+  for (const [payload, expectedState, expectedCount] of nullCases) {
+    assert.equal(dimensionState(payload), expectedState);
+    assert.equal(countRecords(payload), expectedCount);
+  }
+
+  assert.equal(extractApiCode({ code: 1.5 }), null);
+  assert.equal(countRecords({ totalCount: 1.5 }), null);
+
+  assert.equal(pickField({ ENT_NAME: '', ENTNAME: '腾讯' }, ['entName']), '腾讯');
+
+  assert.equal(statusTone('非正常'), 'warning');
+  assert.equal(statusTone('异常（存续）'), 'warning');
+
+  assert.equal(dimensionLabel('toString', 'zh'), 'toString');
+  assert.equal(dimensionShort('constructor', 'en'), 'constructor');
+  assert.equal(presetLabel('toString', 'zh'), 'toString');
+  assert.equal(buildDimensionPreview('toString', { apiData: [{ name: '甲' }] }).items[0].title, '甲');
+
+  const singleArrayBasic = buildDimensionPreview('basic_info', {
+    totalCount: 1,
+    apiData: [{ entName: '示例', frName: '张三' }],
+  });
+  assert.equal(singleArrayBasic.layout, 'fields');
+  assert.ok(singleArrayBasic.fields.some((f) => f.label === '企业名称' && f.value === '示例'));
+  assert.ok(singleArrayBasic.fields.some((f) => f.label === '法定代表人' && f.value === '张三'));
+
+  assert.equal(buildDimensionPreview('basic_info', { totalCount: 0, apiData: null }), null);
 });

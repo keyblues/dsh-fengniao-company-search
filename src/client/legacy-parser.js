@@ -3,6 +3,8 @@
  * search and dimension session logs.
  */
 
+import { countRecords, dimensionState } from '../shared/company.js';
+
 export function blockArgs(block) {
   if (block === null || block === undefined) return null;
   const raw = typeof block.kind === 'string' ? block.call?.argsRaw : block.argsRaw;
@@ -39,7 +41,7 @@ export function isSpilledBlock(block) {
 }
 
 export function extractInlineJson(text) {
-  const fence = /```json\n([\s\S]*?)\n```/u.exec(text);
+  const fence = /```json\r?\n([\s\S]*?)\r?\n```/u.exec(text);
   if (fence === null) return null;
   try {
     return JSON.parse(fence[1]);
@@ -55,7 +57,7 @@ export function parseSearchText(text) {
   const head = /“(.+?)”匹配到 (\d+) 家企业/u.exec(text);
   if (head === null) return null;
   const candidates = [];
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r?\n/u)) {
     const match = /^\d+\.\s+(.+)$/u.exec(line);
     if (match === null) continue;
     const parts = match[1].split(' · ');
@@ -72,7 +74,7 @@ export function parseSearchText(text) {
 
 /** Rebuild a dimension card model from a legacy (meta-less) render text. */
 export function parseDimensionText(text) {
-  const head = /风鸟 · (.+?)（([^）]+)）/u.exec(text);
+  const head = /^风鸟 · (.+?)（([^）]+)）/mu.exec(text);
   if (head === null) return null;
   const model = {
     kind: 'dimension',
@@ -87,16 +89,17 @@ export function parseDimensionText(text) {
   const company = /^企业主体：(.+)$/mu.exec(text);
   if (company !== null) model.companyName = company[1].trim();
   const message = /^接口提示：(.+)$/mu.exec(text);
-  if (message !== null) model.message = message[1];
-  if (text.includes('未查询到相关记录')) {
-    model.state = 'empty';
-    model.recordCount = 0;
-    return model;
-  }
+  if (message !== null) model.message = message[1].trim();
   const parsed = extractInlineJson(text);
   if (parsed !== null) {
     model.data = parsed;
-    model.state = 'records';
+    model.state = dimensionState(parsed);
+    model.recordCount = countRecords(parsed);
+    return model;
+  }
+  if (/^未查询到相关记录。?$/mu.test(text)) {
+    model.state = 'empty';
+    model.recordCount = 0;
   }
   return model;
 }

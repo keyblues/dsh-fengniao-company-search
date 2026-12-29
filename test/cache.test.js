@@ -105,3 +105,51 @@ test('singleflight coalesces concurrent calls and aborts upstream only when all 
   await assert.rejects(p3, /c3/u);
   await assert.rejects(p4, /c4/u);
 });
+
+test('singleflight removes aborted entry before settling and encodes cache key delimiters', async () => {
+  const k1 = buildCacheKey({
+    baseUrl: 'https://m.riskbird.com/prod-qbb-api',
+    apiKey: 'key-a',
+    endpoint: '/skills/searchHint',
+    params: { a: '1&b=2' },
+  });
+  const k2 = buildCacheKey({
+    baseUrl: 'https://m.riskbird.com/prod-qbb-api',
+    apiKey: 'key-a',
+    endpoint: '/skills/searchHint',
+    params: { a: '1', b: '2' },
+  });
+  assert.notEqual(k1, k2);
+
+  const store = createRuntimeStore({ cacheTtlMs: 60000 });
+  let calls = 0;
+  let releaseFirst;
+
+  const firstController = new AbortController();
+  const firstPromise = store.runSingleflight(
+    'race-key',
+    () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((resolve) => {
+          releaseFirst = () => resolve('stale-first');
+        });
+      }
+      return Promise.resolve('fresh-second');
+    },
+    firstController.signal,
+  );
+
+  // Abort caller 1 while its underlying loader promise is still pending.
+  firstController.abort(new Error('first aborted'));
+  await assert.rejects(firstPromise, /first aborted/u);
+
+  // A new caller arriving before loader #1 settles must start a fresh request.
+  const secondResult = await store.runSingleflight('race-key', () => {
+    calls += 1;
+    return Promise.resolve('fresh-second');
+  });
+  assert.equal(calls, 2);
+  assert.equal(secondResult, 'fresh-second');
+  releaseFirst();
+});

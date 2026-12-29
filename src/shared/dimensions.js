@@ -121,22 +121,28 @@ export const PRESET_LABELS = Object.freeze({
 
 /** Return the localized display label for a dimension key. */
 export function dimensionLabel(key, locale = 'zh') {
+  if (typeof key !== 'string' || !Object.hasOwn(DIMENSIONS, key)) {
+    return typeof key === 'string' && key !== '' ? key : '';
+  }
   const entry = DIMENSIONS[key];
-  if (entry === undefined) return typeof key === 'string' && key !== '' ? key : '';
   return locale === 'en' ? entry.label.en : entry.label.zh;
 }
 
 /** Return the localized short name for a dimension key. */
 export function dimensionShort(key, locale = 'zh') {
+  if (typeof key !== 'string' || !Object.hasOwn(DIMENSIONS, key)) {
+    return typeof key === 'string' && key !== '' ? key : '';
+  }
   const entry = DIMENSIONS[key];
-  if (entry === undefined) return typeof key === 'string' && key !== '' ? key : '';
   return locale === 'en' ? entry.short.en : entry.short.zh;
 }
 
 /** Return the localized preset label for UI and report headings. */
 export function presetLabel(preset, locale = 'zh') {
+  if (typeof preset !== 'string' || !Object.hasOwn(PRESET_LABELS, preset)) {
+    return typeof preset === 'string' ? preset : '';
+  }
   const entry = PRESET_LABELS[preset];
-  if (entry === undefined) return typeof preset === 'string' ? preset : '';
   return locale === 'en' ? entry.en : entry.zh;
 }
 

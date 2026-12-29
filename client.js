@@ -188,22 +188,28 @@ window.__ModuleLoader__.load({
 
       /** Return the localized display label for a dimension key. */
       function dimensionLabel(key, locale = 'zh') {
+        if (typeof key !== 'string' || !Object.hasOwn(DIMENSIONS, key)) {
+          return typeof key === 'string' && key !== '' ? key : '';
+        }
         const entry = DIMENSIONS[key];
-        if (entry === undefined) return typeof key === 'string' && key !== '' ? key : '';
         return locale === 'en' ? entry.label.en : entry.label.zh;
       }
 
       /** Return the localized short name for a dimension key. */
       function dimensionShort(key, locale = 'zh') {
+        if (typeof key !== 'string' || !Object.hasOwn(DIMENSIONS, key)) {
+          return typeof key === 'string' && key !== '' ? key : '';
+        }
         const entry = DIMENSIONS[key];
-        if (entry === undefined) return typeof key === 'string' && key !== '' ? key : '';
         return locale === 'en' ? entry.short.en : entry.short.zh;
       }
 
       /** Return the localized preset label for UI and report headings. */
       function presetLabel(preset, locale = 'zh') {
+        if (typeof preset !== 'string' || !Object.hasOwn(PRESET_LABELS, preset)) {
+          return typeof preset === 'string' ? preset : '';
+        }
         const entry = PRESET_LABELS[preset];
-        if (entry === undefined) return typeof preset === 'string' ? preset : '';
         return locale === 'en' ? entry.en : entry.zh;
       }
 
@@ -267,6 +273,7 @@ window.__ModuleLoader__.load({
        * Dimension and preset labels are derived directly from `src/shared/dimensions.js`.
        */
 
+      const { LOCALE_NAMESPACE } = __require('src/shared/constants.js');
       const { DIMENSIONS, PRESET_LABELS } = __require('src/shared/dimensions.js');
 
       function buildDynamicEntries(locale) {
@@ -463,7 +470,9 @@ window.__ModuleLoader__.load({
           } catch {
             return fallbackTranslate(key);
           }
-          return value === undefined || value === key ? fallbackTranslate(key) : value;
+          return typeof value !== 'string' || value === '' || value === key || value === `${LOCALE_NAMESPACE}.${key}`
+            ? fallbackTranslate(key)
+            : value;
         };
       }
 
@@ -619,6 +628,8 @@ window.__ModuleLoader__.load({
       const { makeTranslator } = __require('src/client/i18n.js');
       const { eyeIcon } = __require('src/client/icons.js');
 
+      let nextInputId = 0;
+
       /** Build the SettingsCard and StatusChip components bound to React. */
       function createSettingsCard(React) {
         const h = React.createElement;
@@ -629,18 +640,25 @@ window.__ModuleLoader__.load({
           const [busy, setBusy] = React.useState('');
           const [notice, setNotice] = React.useState(null);
           const mounted = React.useRef(true);
+          const loadSeq = React.useRef(0);
+          const busyRef = React.useRef(false);
 
           const applyStatus = React.useCallback((next) => {
             if (!mounted.current) return;
+            loadSeq.current += 1;
             setStatus(next);
             setPhase('ready');
           }, []);
 
           const load = React.useCallback(async () => {
+            const seq = loadSeq.current + 1;
+            loadSeq.current = seq;
             try {
-              applyStatus(await requestSettings('/settings'));
+              const next = await requestSettings('/settings');
+              if (!mounted.current || seq !== loadSeq.current) return;
+              applyStatus(next);
             } catch {
-              if (!mounted.current) return;
+              if (!mounted.current || seq !== loadSeq.current) return;
               setPhase('error');
             }
           }, [applyStatus]);
@@ -660,7 +678,8 @@ window.__ModuleLoader__.load({
 
           const run = React.useCallback(
             async (kind, request, describe) => {
-              if (!mounted.current) return;
+              if (!mounted.current || busyRef.current) return;
+              busyRef.current = true;
               setBusy(kind);
               setNotice(null);
               try {
@@ -672,6 +691,7 @@ window.__ModuleLoader__.load({
                 if (!mounted.current) return;
                 setNotice({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
               } finally {
+                busyRef.current = false;
                 if (mounted.current) setBusy('');
               }
             },
@@ -702,6 +722,12 @@ window.__ModuleLoader__.load({
           const [draft, setDraft] = React.useState('');
           const [revealDraft, setRevealDraft] = React.useState(false);
           const [confirmingClear, setConfirmingClear] = React.useState(false);
+          const idRef = React.useRef(null);
+          if (idRef.current === null) {
+            nextInputId += 1;
+            idRef.current = `fcs-api-key-${nextInputId}`;
+          }
+          const inputId = idRef.current;
 
           const ready = phase === 'ready' && status !== null;
           const configured = ready && status.configured === true;
@@ -725,6 +751,7 @@ window.__ModuleLoader__.load({
           }, [trimmedDraft, run, setNotice, t]);
 
           const test = React.useCallback(() => {
+            setConfirmingClear(false);
             const body = trimmedDraft !== '' ? { apiKey: trimmedDraft } : {};
             void run(
               'test',
@@ -779,13 +806,14 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'fcs_banner' }, t('overrideEnvNotice'))
                 : null,
             h(
-              'label',
+              'div',
               { className: 'fcs_field' },
-              h('span', { className: 'fcs_fieldLabel' }, t('keyLabel')),
+              h('label', { className: 'fcs_fieldLabel', htmlFor: inputId }, t('keyLabel')),
               h(
                 'div',
                 { className: 'fcs_inputWrap' },
                 h('input', {
+                  id: inputId,
                   className: 'fcs_input',
                   type: revealDraft ? 'text' : 'password',
                   value: draft,
@@ -1006,7 +1034,29 @@ window.__ModuleLoader__.load({
 
       const CONTAINER_KEYS = ['apiData', 'result', 'data', 'records', 'list', 'items', 'rows'];
       const COUNT_KEYS = ['totalCount', 'total', 'count'];
+      const META_KEYS = new Set([
+        ...CONTAINER_KEYS,
+        ...COUNT_KEYS,
+        'page',
+        'pageNum',
+        'pageNo',
+        'pageSize',
+        'size',
+        'pages',
+        'totalPage',
+        'totalPages',
+        'hasNext',
+        'hasMore',
+        'code',
+        'msg',
+        'message',
+        'success',
+      ]);
       const COMPANY_NAME_KEYS = ['entName', 'entname', 'companyName', 'company_name', 'ent_name'];
+
+      function isMetadataOnlyObject(obj) {
+        return Object.keys(obj).every((key) => META_KEYS.has(key));
+      }
 
       /** True when `value` is a non-null, non-array object. */
       function isPlainObject(value) {
@@ -1037,9 +1087,11 @@ window.__ModuleLoader__.load({
         return chars.length <= max ? str : `${chars.slice(0, max).join('')}…`;
       }
 
-      /** Extract numeric upstream status code or `null` when absent/invalid. */
+      /** Extract integer upstream status code or `null` when absent/invalid. */
       function extractApiCode(payload) {
-        return isPlainObject(payload) ? toFiniteNumber(payload.code) : null;
+        if (!isPlainObject(payload)) return null;
+        const code = toFiniteNumber(payload.code);
+        return code !== null && Number.isInteger(code) ? code : null;
       }
 
       /**
@@ -1066,8 +1118,13 @@ window.__ModuleLoader__.load({
         }
         const normalizedMap = new Map();
         for (const key of Object.keys(record)) {
+          const value = record[key];
+          const isPopulated =
+            (typeof value === 'string' && value.trim() !== '') ||
+            (typeof value === 'number' && Number.isFinite(value));
+          if (!isPopulated) continue;
           const normalized = key.toLowerCase().replace(/[_-]/gu, '');
-          if (!normalizedMap.has(normalized)) normalizedMap.set(normalized, record[key]);
+          if (!normalizedMap.has(normalized)) normalizedMap.set(normalized, value);
         }
         for (const alias of aliases) {
           const normalized = alias.toLowerCase().replace(/[_-]/gu, '');
@@ -1083,9 +1140,10 @@ window.__ModuleLoader__.load({
       function candidateRecords(data) {
         if (Array.isArray(data)) return data;
         if (isPlainObject(data)) {
-          for (const key of ['list', 'items', 'records', 'rows', 'data', 'result']) {
+          for (const key of ['list', 'items', 'records', 'rows', 'apiData', 'data', 'result']) {
             if (Array.isArray(data[key])) return data[key];
           }
+          return extractList(data) ?? [];
         }
         return [];
       }
@@ -1119,12 +1177,12 @@ window.__ModuleLoader__.load({
         return candidate;
       }
 
-      /** Read a finite total count field from an object if present. */
+      /** Read a non-negative integer total count field from an object if present. */
       function readTotalCount(obj) {
         for (const key of COUNT_KEYS) {
           if (!Object.hasOwn(obj, key)) continue;
           const n = toFiniteNumber(obj[key]);
-          if (n !== null && n >= 0) return n;
+          if (n !== null && Number.isInteger(n) && n >= 0) return n;
         }
         return null;
       }
@@ -1151,16 +1209,31 @@ window.__ModuleLoader__.load({
         const seen = new Set();
         let current = data;
         for (let depth = 0; depth < 3; depth += 1) {
+          if (Array.isArray(current) && current.length === 1 && isPlainObject(current[0])) {
+            current = current[0];
+          }
           if (!isPlainObject(current) || seen.has(current)) return null;
           seen.add(current);
           let next = null;
+          let sawNonObjectContainer = false;
           for (const key of ['apiData', 'result', 'data']) {
-            if (Object.hasOwn(current, key) && isPlainObject(current[key])) {
-              next = current[key];
+            if (!Object.hasOwn(current, key)) continue;
+            const candidate = current[key];
+            if (isPlainObject(candidate)) {
+              next = candidate;
               break;
             }
+            if (Array.isArray(candidate) && candidate.length === 1 && isPlainObject(candidate[0])) {
+              next = candidate[0];
+              break;
+            }
+            if (candidate === null || candidate === undefined || Array.isArray(candidate)) {
+              sawNonObjectContainer = true;
+            }
           }
-          if (next === null) return current;
+          if (next === null) {
+            return sawNonObjectContainer && isMetadataOnlyObject(current) ? null : current;
+          }
           current = next;
         }
         return isPlainObject(current) ? current : null;
@@ -1173,32 +1246,47 @@ window.__ModuleLoader__.load({
        * checked before summary counters.
        */
       function dimensionState(data) {
-        if (data === null || data === undefined) return 'empty';
-        if (Array.isArray(data)) return data.length === 0 ? 'empty' : 'records';
-        if (!isPlainObject(data)) return 'unknown';
+        const seen = new Set();
+        const walk = (value, depth) => {
+          if (value === null || value === undefined) return 'empty';
+          if (Array.isArray(value)) return value.length === 0 ? 'empty' : 'records';
+          if (!isPlainObject(value) || depth > 3 || seen.has(value)) return 'unknown';
+          seen.add(value);
 
-        for (const key of ['apiData', 'result', 'data', 'records', 'list', 'items', 'rows']) {
-          if (!Object.hasOwn(data, key)) continue;
-          const inner = data[key];
-          if (inner === null || inner === undefined) continue;
-          if (Array.isArray(inner)) return inner.length === 0 ? 'empty' : 'records';
-          if (isPlainObject(inner)) {
-            const nestedList = extractList(inner);
-            if (nestedList !== null) return nestedList.length === 0 ? 'empty' : 'records';
-            const innerTotal = readTotalCount(inner);
-            if (Object.keys(inner).length === 0) return 'empty';
-            if (innerTotal !== null && Object.keys(inner).every((k) => COUNT_KEYS.includes(k))) {
-              return innerTotal === 0 ? 'empty' : 'records';
+          let sawNullContainer = false;
+          for (const key of CONTAINER_KEYS) {
+            if (!Object.hasOwn(value, key)) continue;
+            const inner = value[key];
+            if (inner === null || inner === undefined) {
+              sawNullContainer = true;
+              continue;
             }
-            return 'records';
+            if (Array.isArray(inner)) return inner.length === 0 ? 'empty' : 'records';
+            if (isPlainObject(inner)) {
+              const nestedList = extractList(inner);
+              if (nestedList !== null) return nestedList.length === 0 ? 'empty' : 'records';
+              if (Object.keys(inner).length === 0) return 'empty';
+              if (CONTAINER_KEYS.some((k) => Object.hasOwn(inner, k))) {
+                const nestedState = walk(inner, depth + 1);
+                if (nestedState !== 'unknown') return nestedState;
+              }
+              const innerTotal = readTotalCount(inner);
+              if (innerTotal !== null && Object.keys(inner).every((k) => COUNT_KEYS.includes(k))) {
+                return innerTotal === 0 ? 'empty' : 'records';
+              }
+              return 'records';
+            }
+            return 'unknown';
           }
-          return 'unknown';
-        }
 
-        const total = readTotalCount(data);
-        if (total !== null) return total === 0 ? 'empty' : 'records';
+          const total = readTotalCount(value);
+          if (total !== null) return total === 0 ? 'empty' : 'records';
+          if (sawNullContainer && isMetadataOnlyObject(value)) return 'empty';
 
-        return Object.keys(data).length === 0 ? 'empty' : 'unknown';
+          return Object.keys(value).length === 0 ? 'empty' : 'unknown';
+        };
+
+        return walk(data, 0);
       }
 
       /**
@@ -1215,12 +1303,17 @@ window.__ModuleLoader__.load({
           seen.add(value);
 
           const outerTotal = readTotalCount(value);
-          let sawContainer = false;
+          let sawNonNullContainer = false;
+          let sawNullContainer = false;
 
           for (const key of CONTAINER_KEYS) {
             if (!Object.hasOwn(value, key)) continue;
-            sawContainer = true;
             const inner = value[key];
+            if (inner === null || inner === undefined) {
+              sawNullContainer = true;
+              continue;
+            }
+            sawNonNullContainer = true;
             if (Array.isArray(inner)) {
               return outerTotal !== null && outerTotal > inner.length ? outerTotal : inner.length;
             }
@@ -1237,7 +1330,8 @@ window.__ModuleLoader__.load({
             }
           }
 
-          if (!sawContainer && outerTotal !== null) return outerTotal;
+          if (!sawNonNullContainer && outerTotal !== null) return outerTotal;
+          if (!sawNonNullContainer && sawNullContainer && isMetadataOnlyObject(value)) return 0;
           return Object.keys(value).length === 0 ? 0 : null;
         };
 
@@ -1250,7 +1344,7 @@ window.__ModuleLoader__.load({
        */
       function payloadCompanyName(data) {
         if (!isPlainObject(data)) return '';
-        for (const candidate of [data.apiData, data.result, data]) {
+        for (const candidate of [data.apiData, data.result, data.data, data]) {
           if (!isPlainObject(candidate)) continue;
           const found = pickField(candidate, COMPANY_NAME_KEYS);
           if (found !== undefined) return found;
@@ -1263,9 +1357,9 @@ window.__ModuleLoader__.load({
         if (typeof status !== 'string') return undefined;
         const trimmed = status.trim();
         if (trimmed === '') return undefined;
+        if (/注销|吊销|迁出|停业|撤销|废止|责令关闭|严重违法|失信|被执行|限制/u.test(trimmed)) return 'error';
+        if (/非正常|不正常|异常|警示|清算|停产|暂停|歇业/u.test(trimmed)) return 'warning';
         if (/存续|在营|开业|正常|在业/u.test(trimmed)) return 'success';
-        if (/注销|吊销|迁出|停业|撤销|废止|严重违法|失信|被执行|限制/u.test(trimmed)) return 'error';
-        if (/异常|警示|清算|停产|暂停/u.test(trimmed)) return 'warning';
         return 'info';
       }
 
@@ -1621,7 +1715,10 @@ window.__ModuleLoader__.load({
         }
         if (list.length === 0) return null;
 
-        const extractor = ITEM_EXTRACTORS[dimension];
+        const extractor =
+          typeof dimension === 'string' && Object.hasOwn(ITEM_EXTRACTORS, dimension)
+            ? ITEM_EXTRACTORS[dimension]
+            : undefined;
         const items = [];
         for (const row of list) {
           if (items.length >= maxItems) break;
@@ -1646,6 +1743,8 @@ window.__ModuleLoader__.load({
        * Block parsing and backward-compatible recovery for legacy (v1/v2 meta-less)
        * search and dimension session logs.
        */
+
+      const { countRecords, dimensionState } = __require('src/shared/company.js');
 
       function blockArgs(block) {
         if (block === null || block === undefined) return null;
@@ -1683,7 +1782,7 @@ window.__ModuleLoader__.load({
       }
 
       function extractInlineJson(text) {
-        const fence = /```json\n([\s\S]*?)\n```/u.exec(text);
+        const fence = /```json\r?\n([\s\S]*?)\r?\n```/u.exec(text);
         if (fence === null) return null;
         try {
           return JSON.parse(fence[1]);
@@ -1699,7 +1798,7 @@ window.__ModuleLoader__.load({
         const head = /“(.+?)”匹配到 (\d+) 家企业/u.exec(text);
         if (head === null) return null;
         const candidates = [];
-        for (const line of text.split('\n')) {
+        for (const line of text.split(/\r?\n/u)) {
           const match = /^\d+\.\s+(.+)$/u.exec(line);
           if (match === null) continue;
           const parts = match[1].split(' · ');
@@ -1716,7 +1815,7 @@ window.__ModuleLoader__.load({
 
       /** Rebuild a dimension card model from a legacy (meta-less) render text. */
       function parseDimensionText(text) {
-        const head = /风鸟 · (.+?)（([^）]+)）/u.exec(text);
+        const head = /^风鸟 · (.+?)（([^）]+)）/mu.exec(text);
         if (head === null) return null;
         const model = {
           kind: 'dimension',
@@ -1731,16 +1830,17 @@ window.__ModuleLoader__.load({
         const company = /^企业主体：(.+)$/mu.exec(text);
         if (company !== null) model.companyName = company[1].trim();
         const message = /^接口提示：(.+)$/mu.exec(text);
-        if (message !== null) model.message = message[1];
-        if (text.includes('未查询到相关记录')) {
-          model.state = 'empty';
-          model.recordCount = 0;
-          return model;
-        }
+        if (message !== null) model.message = message[1].trim();
         const parsed = extractInlineJson(text);
         if (parsed !== null) {
           model.data = parsed;
-          model.state = 'records';
+          model.state = dimensionState(parsed);
+          model.recordCount = countRecords(parsed);
+          return model;
+        }
+        if (/^未查询到相关记录。?$/mu.test(text)) {
+          model.state = 'empty';
+          model.recordCount = 0;
         }
         return model;
       }
@@ -1789,22 +1889,21 @@ window.__ModuleLoader__.load({
       function fieldList(h, fields) {
         const rows = (fields ?? [])
           .filter((field) => field !== null && field !== undefined)
-          .map((field, index) =>
-            h(
+          .map((field, index) => {
+            const raw = field.value;
+            const isBlank = raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '');
+            const renderedValue = isBlank
+              ? '—'
+              : field.mono === true && typeof raw === 'string'
+                ? h('span', { className: 'fct_mono' }, raw.trim())
+                : raw;
+            return h(
               'div',
               { key: index, className: 'fct_detailsField' },
               h('dt', null, field.label),
-              h(
-                'dd',
-                null,
-                field.mono === true && typeof field.value === 'string'
-                  ? h('span', { className: 'fct_mono' }, field.value)
-                  : field.value === null || field.value === undefined
-                    ? '—'
-                    : field.value,
-              ),
-            ),
-          );
+              h('dd', null, renderedValue),
+            );
+          });
         return rows.length === 0 ? null : h('dl', { className: 'fct_detailsFields' }, ...rows);
       }
 
@@ -1883,10 +1982,10 @@ window.__ModuleLoader__.load({
 
       const { clipText, countRecords, payloadCompanyName, statusTone } = __require('src/shared/company.js');
       const { TOOL_NAMES } = __require('src/shared/constants.js');
-      const { DIMENSIONS } = __require('src/shared/dimensions.js');
+      const { DIMENSIONS, PRESET_LABELS } = __require('src/shared/dimensions.js');
       const { buildDimensionPreview } = __require('src/shared/preview.js');
       const { chevronIcon, toolIcon } = __require('src/client/icons.js');
-      const { detectLocale, makeTranslator } = __require('src/client/i18n.js');
+      const { makeTranslator } = __require('src/client/i18n.js');
       const { blockArgs, blockError, blockMeta, blockText, isSpilledBlock, parseDimensionText, parseSearchText } = __require('src/client/legacy-parser.js');
       const { cardNote, cellValue, detailDescription, detailHeading, detailSubtitle, detailsCard, fieldList, headText, ioCard, shimmerLine } = __require('src/client/primitives.js');
 
@@ -1907,12 +2006,16 @@ window.__ModuleLoader__.load({
 
       function resolveDimensionLabel(t, dimension, rawLabel) {
         const hasKnown = typeof dimension === 'string' && Object.hasOwn(DIMENSIONS, dimension);
-        if (detectLocale() === 'en' && hasKnown) {
-          return t(`dim.${dimension}`);
-        }
-        if (typeof rawLabel === 'string' && rawLabel !== '') return rawLabel;
         if (hasKnown) return t(`dim.${dimension}`);
+        if (typeof rawLabel === 'string' && rawLabel !== '') return rawLabel;
         return typeof dimension === 'string' && dimension !== '' ? dimension : '';
+      }
+
+      function resolvePresetLabel(t, preset) {
+        if (typeof preset !== 'string') return '';
+        const trimmed = preset.trim();
+        if (trimmed === '') return '';
+        return Object.hasOwn(PRESET_LABELS, trimmed) ? t(`preset.${trimmed}`) : trimmed;
       }
 
       function resolvePendingHint(t, toolName, args) {
@@ -1920,7 +2023,8 @@ window.__ModuleLoader__.load({
         if (toolName === TOOL_NAMES.search) return typeof args.keyword === 'string' ? args.keyword : '';
         if (toolName === TOOL_NAMES.report) {
           if (typeof args.companyName === 'string' && args.companyName.trim() !== '') return args.companyName.trim();
-          if (typeof args.preset === 'string' && args.preset !== '') return t(`preset.${args.preset}`);
+          const presetText = resolvePresetLabel(t, args.preset);
+          if (presetText !== '') return presetText;
           if (Array.isArray(args.dimensions) && args.dimensions.length > 0) {
             return `${args.dimensions.length} ${t('tool.dimensionsUnit')}`;
           }
@@ -1965,7 +2069,9 @@ window.__ModuleLoader__.load({
         const companyName =
           typeof model.companyName === 'string' && model.companyName !== ''
             ? model.companyName
-            : payloadCompanyName(model.data);
+            : model.dimension === 'basic_info'
+              ? payloadCompanyName(model.data)
+              : '';
         const records = Number.isInteger(model.recordCount)
           ? model.recordCount
           : model.data !== undefined && model.data !== null
@@ -2027,12 +2133,12 @@ window.__ModuleLoader__.load({
         return [detailsCard(h, items)];
       }
 
-      function renderPreviewItems(h, t, preview, suppressTruncatedNote = false) {
+      function renderPreviewItems(h, t, preview, suppressTruncatedNote = false, headingLabel) {
         if (preview === null || preview === undefined) return [];
         if (preview.layout === 'fields') {
           const heading =
             typeof preview.status === 'string' && preview.status !== ''
-              ? detailHeading(h, t('dim.basic_info'), {
+              ? detailHeading(h, headingLabel ?? t('dim.basic_info'), {
                   badge: { label: preview.status, tone: preview.statusTone },
                 })
               : null;
@@ -2064,7 +2170,9 @@ window.__ModuleLoader__.load({
         const companyName =
           typeof model.companyName === 'string' && model.companyName !== ''
             ? model.companyName
-            : payloadCompanyName(model.data);
+            : model.dimension === 'basic_info'
+              ? payloadCompanyName(model.data)
+              : '';
         const label = resolveDimensionLabel(t, model.dimension, model.label);
         const records = Number.isInteger(model.recordCount)
           ? model.recordCount
@@ -2103,17 +2211,19 @@ window.__ModuleLoader__.load({
             : model.preview ?? (model.data !== undefined && model.data !== null ? buildDimensionPreview(model.dimension, model.data) : null);
 
         if (preview !== null) {
-          items.push(...renderPreviewItems(h, t, preview, spilled));
+          items.push(...renderPreviewItems(h, t, preview, spilled, label));
         }
 
-        const rawJson = model.data === undefined || model.data === null ? null : safeJson(model.data);
-        if (preview === null && rawJson !== null && model.state !== 'empty') {
-          items.push([h('pre', { key: 'payload', className: 'fct_pre' }, clipText(rawJson, 6000))]);
-          if (!spilled && (model.truncated === true || Array.from(rawJson).length > 6000)) {
-            items.push([detailDescription(h, t('tool.truncated'))]);
+        if (preview === null && model.state !== 'empty') {
+          const rawJson = model.data === undefined || model.data === null ? null : safeJson(model.data);
+          if (rawJson !== null) {
+            items.push([h('pre', { key: 'payload', className: 'fct_pre' }, clipText(rawJson, 6000))]);
+            if (!spilled && (model.truncated === true || Array.from(rawJson).length > 6000)) {
+              items.push([detailDescription(h, t('tool.truncated'))]);
+            }
+          } else if (!spilled) {
+            items.push([detailDescription(h, t('tool.seeResult'))]);
           }
-        } else if (preview === null && model.state !== 'empty' && !spilled) {
-          items.push([detailDescription(h, t('tool.seeResult'))]);
         }
 
         if (spilled && model.state !== 'empty') {
@@ -2126,7 +2236,17 @@ window.__ModuleLoader__.load({
       function reportSectionBadge(t, section) {
         if (section.status === 'skipped') return { label: t('tool.skipped'), tone: 'warning' };
         if (section.status === 'error') return { label: t('tool.failedSection'), tone: 'error' };
-        const risk = DIMENSIONS[section.dimension]?.riskSeverity;
+        if (
+          section.preview?.layout === 'fields' &&
+          typeof section.preview.status === 'string' &&
+          section.preview.status !== ''
+        ) {
+          return { label: section.preview.status, tone: section.preview.statusTone ?? 'info' };
+        }
+        const risk =
+          typeof section.dimension === 'string' && Object.hasOwn(DIMENSIONS, section.dimension)
+            ? DIMENSIONS[section.dimension].riskSeverity
+            : null;
         const countLabel =
           Number.isInteger(section.recordCount) && section.recordCount > 0
             ? `${section.recordCount} ${t('tool.records')}`
@@ -2138,18 +2258,17 @@ window.__ModuleLoader__.load({
       function reportBody(h, t, model, { spilled = false, hasInspect = false } = {}) {
         const sections = Array.isArray(model.sections) ? model.sections : [];
         const summary = model.summary ?? {};
-        const subject =
-          typeof model.companyName === 'string' && model.companyName !== ''
-            ? model.companyName
-            : typeof model.entid === 'string'
-              ? model.entid
-              : '';
+        const companyName = typeof model.companyName === 'string' ? model.companyName : '';
+        const entid = typeof model.entid === 'string' ? model.entid : '';
+        const presetText = resolvePresetLabel(t, model.preset);
 
         const overviewFields = [
-          subject !== '' ? { label: t('tool.company'), value: subject } : null,
-          typeof model.preset === 'string' && model.preset !== ''
-            ? { label: t('tool.preset'), value: t(`preset.${model.preset}`) }
-            : null,
+          companyName !== ''
+            ? { label: t('tool.company'), value: companyName }
+            : entid !== ''
+              ? { label: t('tool.entid'), value: entid, mono: true }
+              : null,
+          presetText !== '' ? { label: t('tool.preset'), value: presetText } : null,
           {
             label: t('tool.summary'),
             value: `${summary.succeeded ?? 0}/${summary.total ?? sections.length} ${t('tool.dimensionsUnit')} · ${summary.withRecords ?? 0} ${t('tool.withRecords')}`,
@@ -2175,6 +2294,9 @@ window.__ModuleLoader__.load({
           }
 
           const nodes = [detailHeading(h, label, { badge: reportSectionBadge(t, section) })];
+          if (typeof section.message === 'string' && section.message !== '') {
+            nodes.push(detailDescription(h, section.message));
+          }
           const preview = section.preview;
           if (preview?.layout === 'fields') {
             nodes.push(fieldList(h, preview.fields));
@@ -2236,25 +2358,28 @@ window.__ModuleLoader__.load({
           ];
         }
         if (toolName === TOOL_NAMES.report) {
+          const presetText = resolvePresetLabel(t, request.preset);
           const presetVal =
-            typeof request.preset === 'string' && request.preset !== ''
-              ? t(`preset.${request.preset}`)
+            presetText !== ''
+              ? presetText
               : Array.isArray(request.dimensions)
                 ? request.dimensions.map((d) => resolveDimensionLabel(t, d, '')).join(' · ')
                 : t('preset.basic');
+          const hasCompany = typeof request.companyName === 'string' && request.companyName.trim() !== '';
           return [
             detailsCard(h, [
               [
                 fieldList(h, [
                   { label: t('tool.preset'), value: presetVal },
-                  request.companyName
-                    ? { label: t('tool.company'), value: request.companyName }
+                  hasCompany
+                    ? { label: t('tool.company'), value: request.companyName.trim() }
                     : { label: t('tool.entid'), value: request.entid, mono: true },
                 ]),
               ],
             ]),
           ];
         }
+        const hasCompany = typeof request.companyName === 'string' && request.companyName.trim() !== '';
         return [
           detailsCard(h, [
             [
@@ -2263,8 +2388,8 @@ window.__ModuleLoader__.load({
                   label: t('tool.dimensionLabel'),
                   value: resolveDimensionLabel(t, request.dimension, ''),
                 },
-                request.companyName
-                  ? { label: t('tool.company'), value: request.companyName }
+                hasCompany
+                  ? { label: t('tool.company'), value: request.companyName.trim() }
                   : { label: t('tool.entid'), value: request.entid, mono: true },
               ]),
             ],
@@ -2344,7 +2469,9 @@ window.__ModuleLoader__.load({
               }
               return meta;
             }
-            return toolName === TOOL_NAMES.search ? parseSearchText(text) : parseDimensionText(text);
+            if (toolName === TOOL_NAMES.search) return parseSearchText(text);
+            if (toolName === TOOL_NAMES.dimension) return parseDimensionText(text);
+            return null;
           }, [pending, failed, interrupted, meta, block, toolName]);
 
           const inspect = props !== null && props !== undefined && typeof props.inspect === 'function' ? props.inspect : undefined;

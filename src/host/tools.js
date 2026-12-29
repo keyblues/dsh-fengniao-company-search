@@ -134,7 +134,8 @@ function buildSearchTool({ ctx, config, client, store }) {
 
       const candidates = candidateRecords(payload.data)
         .slice(0, SEARCH_LIMIT)
-        .map(normalizeCandidate);
+        .map(normalizeCandidate)
+        .filter((candidate) => Object.keys(candidate).length > 0);
 
       for (const candidate of candidates) {
         if (typeof candidate.entid === 'string' && typeof candidate.name === 'string') {
@@ -201,7 +202,9 @@ function buildDimensionTool({ ctx, config, client, store }) {
         const companyName =
           typeof value.companyName === 'string' && value.companyName !== ''
             ? value.companyName
-            : payloadCompanyName(value.data);
+            : value.dimension === 'basic_info'
+              ? payloadCompanyName(value.data)
+              : '';
         return {
           kind: 'dimension',
           dimension: value.dimension,
@@ -227,7 +230,7 @@ function buildDimensionTool({ ctx, config, client, store }) {
       const entid = typeof args?.entid === 'string' ? args.entid.trim() : '';
       const dimension = typeof args?.dimension === 'string' ? args.dimension.trim() : '';
       if (entid === '') throw new Error('entid 不能为空：请先调用 fengniao_search_company 获取 entid。');
-      const spec = DIMENSIONS[dimension];
+      const spec = Object.hasOwn(DIMENSIONS, dimension) ? DIMENSIONS[dimension] : undefined;
       if (spec === undefined) {
         throw new Error(`不支持的 dimension“${dimension}”；可取值：${DIMENSION_KEYS.join('、')}。`);
       }
@@ -250,7 +253,7 @@ function buildDimensionTool({ ctx, config, client, store }) {
       const message = cleanMessage(payload.msg);
       const companyName = resolveKnownCompanyName({
         explicit: args?.companyName,
-        data,
+        data: dimension === 'basic_info' ? data : null,
         entid,
         store,
       });
@@ -510,7 +513,7 @@ function buildReportTool({ ctx, config, client, store }) {
           if (section.state === 'empty') summary.empty += 1;
           else summary.withRecords += 1;
           if (section.cached) summary.cachedHits += 1;
-          if (resolvedName === '') {
+          if (resolvedName === '' && section.dimension === 'basic_info') {
             const candidateName = payloadCompanyName(section.data);
             if (candidateName !== '') {
               resolvedName = candidateName;

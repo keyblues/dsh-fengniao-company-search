@@ -7,10 +7,10 @@
 
 import { clipText, countRecords, payloadCompanyName, statusTone } from '../shared/company.js';
 import { TOOL_NAMES } from '../shared/constants.js';
-import { DIMENSIONS } from '../shared/dimensions.js';
+import { DIMENSIONS, PRESET_LABELS } from '../shared/dimensions.js';
 import { buildDimensionPreview } from '../shared/preview.js';
 import { chevronIcon, toolIcon } from './icons.js';
-import { detectLocale, makeTranslator } from './i18n.js';
+import { makeTranslator } from './i18n.js';
 import {
   blockArgs,
   blockError,
@@ -50,12 +50,16 @@ function safeJson(value) {
 
 function resolveDimensionLabel(t, dimension, rawLabel) {
   const hasKnown = typeof dimension === 'string' && Object.hasOwn(DIMENSIONS, dimension);
-  if (detectLocale() === 'en' && hasKnown) {
-    return t(`dim.${dimension}`);
-  }
-  if (typeof rawLabel === 'string' && rawLabel !== '') return rawLabel;
   if (hasKnown) return t(`dim.${dimension}`);
+  if (typeof rawLabel === 'string' && rawLabel !== '') return rawLabel;
   return typeof dimension === 'string' && dimension !== '' ? dimension : '';
+}
+
+function resolvePresetLabel(t, preset) {
+  if (typeof preset !== 'string') return '';
+  const trimmed = preset.trim();
+  if (trimmed === '') return '';
+  return Object.hasOwn(PRESET_LABELS, trimmed) ? t(`preset.${trimmed}`) : trimmed;
 }
 
 function resolvePendingHint(t, toolName, args) {
@@ -63,7 +67,8 @@ function resolvePendingHint(t, toolName, args) {
   if (toolName === TOOL_NAMES.search) return typeof args.keyword === 'string' ? args.keyword : '';
   if (toolName === TOOL_NAMES.report) {
     if (typeof args.companyName === 'string' && args.companyName.trim() !== '') return args.companyName.trim();
-    if (typeof args.preset === 'string' && args.preset !== '') return t(`preset.${args.preset}`);
+    const presetText = resolvePresetLabel(t, args.preset);
+    if (presetText !== '') return presetText;
     if (Array.isArray(args.dimensions) && args.dimensions.length > 0) {
       return `${args.dimensions.length} ${t('tool.dimensionsUnit')}`;
     }
@@ -108,7 +113,9 @@ function toolHead(t, toolName, model) {
   const companyName =
     typeof model.companyName === 'string' && model.companyName !== ''
       ? model.companyName
-      : payloadCompanyName(model.data);
+      : model.dimension === 'basic_info'
+        ? payloadCompanyName(model.data)
+        : '';
   const records = Number.isInteger(model.recordCount)
     ? model.recordCount
     : model.data !== undefined && model.data !== null
@@ -170,12 +177,12 @@ function searchBody(h, t, model) {
   return [detailsCard(h, items)];
 }
 
-function renderPreviewItems(h, t, preview, suppressTruncatedNote = false) {
+function renderPreviewItems(h, t, preview, suppressTruncatedNote = false, headingLabel) {
   if (preview === null || preview === undefined) return [];
   if (preview.layout === 'fields') {
     const heading =
       typeof preview.status === 'string' && preview.status !== ''
-        ? detailHeading(h, t('dim.basic_info'), {
+        ? detailHeading(h, headingLabel ?? t('dim.basic_info'), {
             badge: { label: preview.status, tone: preview.statusTone },
           })
         : null;
@@ -207,7 +214,9 @@ function dimensionBody(h, t, model, args, { spilled = false, hasInspect = false 
   const companyName =
     typeof model.companyName === 'string' && model.companyName !== ''
       ? model.companyName
-      : payloadCompanyName(model.data);
+      : model.dimension === 'basic_info'
+        ? payloadCompanyName(model.data)
+        : '';
   const label = resolveDimensionLabel(t, model.dimension, model.label);
   const records = Number.isInteger(model.recordCount)
     ? model.recordCount
@@ -246,17 +255,19 @@ function dimensionBody(h, t, model, args, { spilled = false, hasInspect = false 
       : model.preview ?? (model.data !== undefined && model.data !== null ? buildDimensionPreview(model.dimension, model.data) : null);
 
   if (preview !== null) {
-    items.push(...renderPreviewItems(h, t, preview, spilled));
+    items.push(...renderPreviewItems(h, t, preview, spilled, label));
   }
 
-  const rawJson = model.data === undefined || model.data === null ? null : safeJson(model.data);
-  if (preview === null && rawJson !== null && model.state !== 'empty') {
-    items.push([h('pre', { key: 'payload', className: 'fct_pre' }, clipText(rawJson, 6000))]);
-    if (!spilled && (model.truncated === true || Array.from(rawJson).length > 6000)) {
-      items.push([detailDescription(h, t('tool.truncated'))]);
+  if (preview === null && model.state !== 'empty') {
+    const rawJson = model.data === undefined || model.data === null ? null : safeJson(model.data);
+    if (rawJson !== null) {
+      items.push([h('pre', { key: 'payload', className: 'fct_pre' }, clipText(rawJson, 6000))]);
+      if (!spilled && (model.truncated === true || Array.from(rawJson).length > 6000)) {
+        items.push([detailDescription(h, t('tool.truncated'))]);
+      }
+    } else if (!spilled) {
+      items.push([detailDescription(h, t('tool.seeResult'))]);
     }
-  } else if (preview === null && model.state !== 'empty' && !spilled) {
-    items.push([detailDescription(h, t('tool.seeResult'))]);
   }
 
   if (spilled && model.state !== 'empty') {
@@ -269,7 +280,17 @@ function dimensionBody(h, t, model, args, { spilled = false, hasInspect = false 
 function reportSectionBadge(t, section) {
   if (section.status === 'skipped') return { label: t('tool.skipped'), tone: 'warning' };
   if (section.status === 'error') return { label: t('tool.failedSection'), tone: 'error' };
-  const risk = DIMENSIONS[section.dimension]?.riskSeverity;
+  if (
+    section.preview?.layout === 'fields' &&
+    typeof section.preview.status === 'string' &&
+    section.preview.status !== ''
+  ) {
+    return { label: section.preview.status, tone: section.preview.statusTone ?? 'info' };
+  }
+  const risk =
+    typeof section.dimension === 'string' && Object.hasOwn(DIMENSIONS, section.dimension)
+      ? DIMENSIONS[section.dimension].riskSeverity
+      : null;
   const countLabel =
     Number.isInteger(section.recordCount) && section.recordCount > 0
       ? `${section.recordCount} ${t('tool.records')}`
@@ -281,18 +302,17 @@ function reportSectionBadge(t, section) {
 function reportBody(h, t, model, { spilled = false, hasInspect = false } = {}) {
   const sections = Array.isArray(model.sections) ? model.sections : [];
   const summary = model.summary ?? {};
-  const subject =
-    typeof model.companyName === 'string' && model.companyName !== ''
-      ? model.companyName
-      : typeof model.entid === 'string'
-        ? model.entid
-        : '';
+  const companyName = typeof model.companyName === 'string' ? model.companyName : '';
+  const entid = typeof model.entid === 'string' ? model.entid : '';
+  const presetText = resolvePresetLabel(t, model.preset);
 
   const overviewFields = [
-    subject !== '' ? { label: t('tool.company'), value: subject } : null,
-    typeof model.preset === 'string' && model.preset !== ''
-      ? { label: t('tool.preset'), value: t(`preset.${model.preset}`) }
-      : null,
+    companyName !== ''
+      ? { label: t('tool.company'), value: companyName }
+      : entid !== ''
+        ? { label: t('tool.entid'), value: entid, mono: true }
+        : null,
+    presetText !== '' ? { label: t('tool.preset'), value: presetText } : null,
     {
       label: t('tool.summary'),
       value: `${summary.succeeded ?? 0}/${summary.total ?? sections.length} ${t('tool.dimensionsUnit')} · ${summary.withRecords ?? 0} ${t('tool.withRecords')}`,
@@ -318,6 +338,9 @@ function reportBody(h, t, model, { spilled = false, hasInspect = false } = {}) {
     }
 
     const nodes = [detailHeading(h, label, { badge: reportSectionBadge(t, section) })];
+    if (typeof section.message === 'string' && section.message !== '') {
+      nodes.push(detailDescription(h, section.message));
+    }
     const preview = section.preview;
     if (preview?.layout === 'fields') {
       nodes.push(fieldList(h, preview.fields));
@@ -379,25 +402,28 @@ function pendingBody(h, t, toolName, args) {
     ];
   }
   if (toolName === TOOL_NAMES.report) {
+    const presetText = resolvePresetLabel(t, request.preset);
     const presetVal =
-      typeof request.preset === 'string' && request.preset !== ''
-        ? t(`preset.${request.preset}`)
+      presetText !== ''
+        ? presetText
         : Array.isArray(request.dimensions)
           ? request.dimensions.map((d) => resolveDimensionLabel(t, d, '')).join(' · ')
           : t('preset.basic');
+    const hasCompany = typeof request.companyName === 'string' && request.companyName.trim() !== '';
     return [
       detailsCard(h, [
         [
           fieldList(h, [
             { label: t('tool.preset'), value: presetVal },
-            request.companyName
-              ? { label: t('tool.company'), value: request.companyName }
+            hasCompany
+              ? { label: t('tool.company'), value: request.companyName.trim() }
               : { label: t('tool.entid'), value: request.entid, mono: true },
           ]),
         ],
       ]),
     ];
   }
+  const hasCompany = typeof request.companyName === 'string' && request.companyName.trim() !== '';
   return [
     detailsCard(h, [
       [
@@ -406,8 +432,8 @@ function pendingBody(h, t, toolName, args) {
             label: t('tool.dimensionLabel'),
             value: resolveDimensionLabel(t, request.dimension, ''),
           },
-          request.companyName
-            ? { label: t('tool.company'), value: request.companyName }
+          hasCompany
+            ? { label: t('tool.company'), value: request.companyName.trim() }
             : { label: t('tool.entid'), value: request.entid, mono: true },
         ]),
       ],
@@ -487,7 +513,9 @@ export function createFengniaoToolRow(React, HostInspectButton) {
         }
         return meta;
       }
-      return toolName === TOOL_NAMES.search ? parseSearchText(text) : parseDimensionText(text);
+      if (toolName === TOOL_NAMES.search) return parseSearchText(text);
+      if (toolName === TOOL_NAMES.dimension) return parseDimensionText(text);
+      return null;
     }, [pending, failed, interrupted, meta, block, toolName]);
 
     const inspect = props !== null && props !== undefined && typeof props.inspect === 'function' ? props.inspect : undefined;

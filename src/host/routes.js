@@ -27,24 +27,30 @@ function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    let rejected = false;
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
     req.on('data', (chunk) => {
-      if (rejected) return;
-      size += chunk.length;
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
       if (size > MAX_BODY_BYTES) {
-        rejected = true;
         const error = new Error('请求体过大');
         error.statusCode = 413;
-        reject(error);
+        fail(error);
         if (typeof req.destroy === 'function') req.destroy();
         return;
       }
-      chunks.push(chunk);
+      chunks.push(buf);
     });
     req.on('end', () => {
-      if (rejected) return;
+      if (settled) return;
       const raw = Buffer.concat(chunks).toString('utf8').trim();
       if (raw === '') {
+        settled = true;
         resolve({});
         return;
       }
@@ -53,17 +59,23 @@ function readJsonBody(req) {
         if (!isPlainObject(parsed)) {
           const error = new Error('请求体必须是 JSON 对象');
           error.statusCode = 400;
-          reject(error);
+          fail(error);
           return;
         }
+        settled = true;
         resolve(parsed);
       } catch {
         const error = new Error('请求体不是合法 JSON');
         error.statusCode = 400;
-        reject(error);
+        fail(error);
       }
     });
-    req.on('error', reject);
+    req.on('error', fail);
+    req.on('aborted', () => {
+      const error = new Error('请求已中断');
+      error.statusCode = 400;
+      fail(error);
+    });
   });
 }
 
@@ -72,6 +84,9 @@ function isAllowedOrigin(req) {
   if (typeof origin !== 'string' || origin.trim() === '') return true;
   try {
     const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
     if (/^(?:localhost|127\.0\.0\.1|\[::1\]|::1)$/iu.test(parsed.hostname)) {
       return true;
     }
@@ -87,7 +102,7 @@ function isAllowedOrigin(req) {
 
 function normalizeSubpath(rawUrl) {
   const parsed = new URL(rawUrl ?? '/', 'http://localhost');
-  if (!parsed.pathname.startsWith(ROUTE_PREFIX)) return null;
+  if (parsed.pathname !== ROUTE_PREFIX && !parsed.pathname.startsWith(`${ROUTE_PREFIX}/`)) return null;
   const sub = parsed.pathname.slice(ROUTE_PREFIX.length).replace(/\/+$/u, '');
   return sub === '' ? '/' : sub;
 }
@@ -113,6 +128,7 @@ export function registerRoutes({ ctx, webServer, config, client, store }) {
       return;
     }
 
+    let secretToRedact = '';
     try {
       if (req.method === 'GET' && sub === '/settings') {
         sendJson(res, 200, await keyStatus(ctx, config));
@@ -132,6 +148,7 @@ export function registerRoutes({ ctx, webServer, config, client, store }) {
             });
             return;
           }
+          secretToRedact = apiKey;
           await writeApiKey(ctx, config, apiKey);
         } else {
           sendJson(res, 400, { ok: false, error: '缺少 apiKey 或 clear 字段' });
@@ -146,6 +163,7 @@ export function registerRoutes({ ctx, webServer, config, client, store }) {
         const body = await readJsonBody(req);
         const override = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
         const resolved = override !== '' ? { key: override, source: 'input' } : await resolveApiKey(ctx, config);
+        secretToRedact = resolved.key;
 
         if (resolved.key === '') {
           sendJson(res, 200, {
@@ -166,6 +184,7 @@ export function registerRoutes({ ctx, webServer, config, client, store }) {
             endpoint: '/skills/searchHint',
             params: { key: '腾讯' },
             bypassCache: true,
+            writeCache: false,
             throwOnApiFailure: false,
           });
           const apiCode = extractApiCode(payload);
@@ -202,7 +221,7 @@ export function registerRoutes({ ctx, webServer, config, client, store }) {
     } catch (error) {
       const status = typeof error?.statusCode === 'number' ? error.statusCode : 500;
       const message = error instanceof Error ? error.message : String(error);
-      sendJson(res, status, { ok: false, error: redactSecret(message) });
+      sendJson(res, status, { ok: false, error: redactSecret(message, secretToRedact) });
     }
   };
 

@@ -31,7 +31,11 @@ export function redactSecret(text, secret) {
   let result = typeof text === 'string' ? text : String(text ?? '');
   result = result.replace(/([?&]apikey=)[^&#\s"'<>]+/giu, '$1[REDACTED]');
   if (typeof secret !== 'string' || secret === '') return result;
-  const variants = new Set([secret, encodeURIComponent(secret)]);
+  const variants = new Set([
+    secret,
+    encodeURIComponent(secret),
+    new URLSearchParams([['k', secret]]).toString().slice(2),
+  ]);
   for (const token of variants) {
     if (token === '') continue;
     result = result.replace(new RegExp(escapeRegExp(token), 'gu'), '[REDACTED]');
@@ -111,6 +115,11 @@ export async function writeApiKey(ctx, config, apiKey) {
     }
     await credentials.unset(config.credentialRef);
     return;
+  }
+  if (/[\u0000-\u001F\u007F]/u.test(apiKey)) {
+    const error = new Error('API Key 不能包含换行或控制字符，请检查是否复制完整。');
+    error.statusCode = 400;
+    throw error;
   }
   if (apiKey.length < 6 || apiKey.length > 512) {
     const error = new Error('API Key 长度应在 6–512 字符之间，请检查是否复制完整。');

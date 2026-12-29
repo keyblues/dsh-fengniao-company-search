@@ -38,22 +38,21 @@ export function shimmerLine(h, props) {
 export function fieldList(h, fields) {
   const rows = (fields ?? [])
     .filter((field) => field !== null && field !== undefined)
-    .map((field, index) =>
-      h(
+    .map((field, index) => {
+      const raw = field.value;
+      const isBlank = raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '');
+      const renderedValue = isBlank
+        ? '—'
+        : field.mono === true && typeof raw === 'string'
+          ? h('span', { className: 'fct_mono' }, raw.trim())
+          : raw;
+      return h(
         'div',
         { key: index, className: 'fct_detailsField' },
         h('dt', null, field.label),
-        h(
-          'dd',
-          null,
-          field.mono === true && typeof field.value === 'string'
-            ? h('span', { className: 'fct_mono' }, field.value)
-            : field.value === null || field.value === undefined
-              ? '—'
-              : field.value,
-        ),
-      ),
-    );
+        h('dd', null, renderedValue),
+      );
+    });
   return rows.length === 0 ? null : h('dl', { className: 'fct_detailsFields' }, ...rows);
 }
 

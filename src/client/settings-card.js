@@ -6,6 +6,8 @@ import { requestSettings } from './api.js';
 import { makeTranslator } from './i18n.js';
 import { eyeIcon } from './icons.js';
 
+let nextInputId = 0;
+
 /** Build the SettingsCard and StatusChip components bound to React. */
 export function createSettingsCard(React) {
   const h = React.createElement;
@@ -16,18 +18,25 @@ export function createSettingsCard(React) {
     const [busy, setBusy] = React.useState('');
     const [notice, setNotice] = React.useState(null);
     const mounted = React.useRef(true);
+    const loadSeq = React.useRef(0);
+    const busyRef = React.useRef(false);
 
     const applyStatus = React.useCallback((next) => {
       if (!mounted.current) return;
+      loadSeq.current += 1;
       setStatus(next);
       setPhase('ready');
     }, []);
 
     const load = React.useCallback(async () => {
+      const seq = loadSeq.current + 1;
+      loadSeq.current = seq;
       try {
-        applyStatus(await requestSettings('/settings'));
+        const next = await requestSettings('/settings');
+        if (!mounted.current || seq !== loadSeq.current) return;
+        applyStatus(next);
       } catch {
-        if (!mounted.current) return;
+        if (!mounted.current || seq !== loadSeq.current) return;
         setPhase('error');
       }
     }, [applyStatus]);
@@ -47,7 +56,8 @@ export function createSettingsCard(React) {
 
     const run = React.useCallback(
       async (kind, request, describe) => {
-        if (!mounted.current) return;
+        if (!mounted.current || busyRef.current) return;
+        busyRef.current = true;
         setBusy(kind);
         setNotice(null);
         try {
@@ -59,6 +69,7 @@ export function createSettingsCard(React) {
           if (!mounted.current) return;
           setNotice({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
         } finally {
+          busyRef.current = false;
           if (mounted.current) setBusy('');
         }
       },
@@ -89,6 +100,12 @@ export function createSettingsCard(React) {
     const [draft, setDraft] = React.useState('');
     const [revealDraft, setRevealDraft] = React.useState(false);
     const [confirmingClear, setConfirmingClear] = React.useState(false);
+    const idRef = React.useRef(null);
+    if (idRef.current === null) {
+      nextInputId += 1;
+      idRef.current = `fcs-api-key-${nextInputId}`;
+    }
+    const inputId = idRef.current;
 
     const ready = phase === 'ready' && status !== null;
     const configured = ready && status.configured === true;
@@ -112,6 +129,7 @@ export function createSettingsCard(React) {
     }, [trimmedDraft, run, setNotice, t]);
 
     const test = React.useCallback(() => {
+      setConfirmingClear(false);
       const body = trimmedDraft !== '' ? { apiKey: trimmedDraft } : {};
       void run(
         'test',
@@ -166,13 +184,14 @@ export function createSettingsCard(React) {
           ? h('div', { className: 'fcs_banner' }, t('overrideEnvNotice'))
           : null,
       h(
-        'label',
+        'div',
         { className: 'fcs_field' },
-        h('span', { className: 'fcs_fieldLabel' }, t('keyLabel')),
+        h('label', { className: 'fcs_fieldLabel', htmlFor: inputId }, t('keyLabel')),
         h(
           'div',
           { className: 'fcs_inputWrap' },
           h('input', {
+            id: inputId,
             className: 'fcs_input',
             type: revealDraft ? 'text' : 'password',
             value: draft,

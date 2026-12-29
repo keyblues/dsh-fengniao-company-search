@@ -31,12 +31,51 @@ function parseNamedSpecifiers(listText) {
     });
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'in',
+  'of',
+  'instanceof',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'await',
+  'yield',
+  'do',
+  'else',
+]);
+const REGEX_PRECEDING_PUNCT = new Set([
+  '=',
+  '(',
+  '[',
+  '{',
+  ',',
+  ':',
+  ';',
+  '!',
+  '&',
+  '|',
+  '?',
+  '~',
+  '+',
+  '-',
+  '*',
+  '%',
+  '^',
+  '<',
+  '>',
+]);
+
 /**
  * Token-aware transformer that scans JS tracking comments, string literals,
- * template literals (including nested `${...}`), and `{}` depth. Only top-level
- * (`depth === 0`) `import` and `export` statements are rewritten.
+ * regex literals, template literals (including nested `${...}`), and `{}`
+ * depth. Only top-level (`depth === 0`) `import` and `export` statements are
+ * rewritten.
  */
-function transformModule(absPath, rawSource) {
+export function transformModule(absPath, rawSource) {
   const moduleKey = toModuleKey(absPath);
   const source = rawSource.replace(/\r\n/gu, '\n');
   const len = source.length;
@@ -48,6 +87,8 @@ function transformModule(absPath, rawSource) {
   let depth = 0;
   const templateBraceStack = [];
   let state = 'code';
+  let expectRegex = true;
+  let regexCharClass = false;
 
   const skipWsAndComments = (pos) => {
     let p = pos;
@@ -159,7 +200,10 @@ function transformModule(absPath, rawSource) {
     if (state === 'single') {
       if (ch === '\\') i += 2;
       else {
-        if (ch === "'") state = 'code';
+        if (ch === "'") {
+          state = 'code';
+          expectRegex = false;
+        }
         i += 1;
       }
       continue;
@@ -167,9 +211,43 @@ function transformModule(absPath, rawSource) {
     if (state === 'double') {
       if (ch === '\\') i += 2;
       else {
-        if (ch === '"') state = 'code';
+        if (ch === '"') {
+          state = 'code';
+          expectRegex = false;
+        }
         i += 1;
       }
+      continue;
+    }
+    if (state === 'regex') {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '\n') {
+        state = 'code';
+        expectRegex = true;
+        regexCharClass = false;
+        i += 1;
+        continue;
+      }
+      if (ch === '[') {
+        regexCharClass = true;
+        i += 1;
+        continue;
+      }
+      if (ch === ']') {
+        regexCharClass = false;
+        i += 1;
+        continue;
+      }
+      if (ch === '/' && !regexCharClass) {
+        state = 'code';
+        expectRegex = false;
+        i += 1;
+        continue;
+      }
+      i += 1;
       continue;
     }
     if (state === 'template') {
@@ -178,14 +256,22 @@ function transformModule(absPath, rawSource) {
         templateBraceStack.push(depth);
         depth += 1;
         state = 'code';
+        expectRegex = true;
         i += 2;
       } else {
-        if (ch === '`') state = 'code';
+        if (ch === '`') {
+          state = 'code';
+          expectRegex = false;
+        }
         i += 1;
       }
       continue;
     }
 
+    if (/\s/u.test(ch)) {
+      i += 1;
+      continue;
+    }
     if (ch === '/' && next === '/') {
       state = 'lineComment';
       i += 2;
@@ -194,6 +280,12 @@ function transformModule(absPath, rawSource) {
     if (ch === '/' && next === '*') {
       state = 'blockComment';
       i += 2;
+      continue;
+    }
+    if (ch === '/' && expectRegex) {
+      state = 'regex';
+      regexCharClass = false;
+      i += 1;
       continue;
     }
     if (ch === "'") {
@@ -213,6 +305,7 @@ function transformModule(absPath, rawSource) {
     }
     if (ch === '{') {
       depth += 1;
+      expectRegex = true;
       i += 1;
       continue;
     }
@@ -221,18 +314,29 @@ function transformModule(absPath, rawSource) {
       if (templateBraceStack.length > 0 && templateBraceStack[templateBraceStack.length - 1] === depth) {
         templateBraceStack.pop();
         state = 'template';
+      } else {
+        expectRegex = true;
       }
       i += 1;
       continue;
     }
 
-    if (depth === 0 && /[A-Za-z_$]/u.test(ch)) {
+    if (/[0-9]/u.test(ch)) {
+      const numMatch = /^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][+-]?[0-9_]+)?n?)/u.exec(
+        source.slice(i),
+      );
+      expectRegex = false;
+      i += numMatch ? numMatch[0].length : 1;
+      continue;
+    }
+
+    if (/[A-Za-z_$]/u.test(ch)) {
       const wordMatch = /^[A-Za-z_$][\w$]*/u.exec(source.slice(i));
       const word = wordMatch[0];
       const prevChar = i > 0 ? source[i - 1] : '';
       const isStatementHead = !/[A-Za-z0-9_$.]/u.test(prevChar);
 
-      if (isStatementHead && word === 'import') {
+      if (depth === 0 && isStatementHead && word === 'import') {
         const end = readStatementToSemicolon(i);
         const stmt = source.slice(i, end).trim();
         const namedMatch = /^import\s*\{([\s\S]*?)\}\s*from\s*['"]([^'"]+)['"]\s*;?$/u.exec(stmt);
@@ -256,11 +360,12 @@ function transformModule(absPath, rawSource) {
         } else {
           edits.push({ start: i, end, replacement: `const ${defaultMatch[1]} = __require('${depKey}');` });
         }
+        expectRegex = true;
         i = end;
         continue;
       }
 
-      if (isStatementHead && word === 'export') {
+      if (depth === 0 && isStatementHead && word === 'export') {
         const afterExport = skipWsAndComments(i + 6);
         const rest = source.slice(afterExport);
         if (/^(?:default\b|\*)/u.test(rest)) {
@@ -277,6 +382,7 @@ function transformModule(absPath, rawSource) {
             exportedNames.push({ local: item.imported, exported: item.local });
           }
           edits.push({ start: i, end, replacement: '' });
+          expectRegex = true;
           i = end;
           continue;
         }
@@ -285,23 +391,36 @@ function transformModule(absPath, rawSource) {
         if (fnMatch) {
           exportedNames.push({ local: fnMatch[1], exported: fnMatch[1] });
           edits.push({ start: i, end: afterExport, replacement: '' });
+          expectRegex = false;
           i = afterExport;
           continue;
         }
         if (declMatch) {
           exportedNames.push({ local: declMatch[1], exported: declMatch[1] });
           edits.push({ start: i, end: afterExport, replacement: '' });
+          expectRegex = false;
           i = afterExport;
           continue;
         }
         throw new Error(`[build-client] Unsupported export syntax in ${moduleKey}: ${rest.slice(0, 60)}`);
       }
 
+      expectRegex = prevChar !== '.' && REGEX_PRECEDING_KEYWORDS.has(word);
       i += word.length;
       continue;
     }
 
+    if (ch === ')' || ch === ']') {
+      expectRegex = false;
+    } else if (REGEX_PRECEDING_PUNCT.has(ch) || ch === '/') {
+      expectRegex = true;
+    }
+
     i += 1;
+  }
+
+  if (state !== 'code' || depth !== 0) {
+    throw new Error(`[build-client] Lexer desync in ${moduleKey}: state=${state}, depth=${depth}`);
   }
 
   let output = '';

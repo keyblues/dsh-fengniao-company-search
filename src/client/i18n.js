@@ -3,6 +3,7 @@
  * Dimension and preset labels are derived directly from `src/shared/dimensions.js`.
  */
 
+import { LOCALE_NAMESPACE } from '../shared/constants.js';
 import { DIMENSIONS, PRESET_LABELS } from '../shared/dimensions.js';
 
 function buildDynamicEntries(locale) {
@@ -199,6 +200,8 @@ export function makeTranslator(bound) {
     } catch {
       return fallbackTranslate(key);
     }
-    return value === undefined || value === key ? fallbackTranslate(key) : value;
+    return typeof value !== 'string' || value === '' || value === key || value === `${LOCALE_NAMESPACE}.${key}`
+      ? fallbackTranslate(key)
+      : value;
   };
 }
